@@ -82,6 +82,11 @@ marked "by construction".
   - `vars: {name: value}`: globals read at the end of the call. The type defaults by size (1 byte
     u8, 2 bytes i16, 4 bytes i32); `:f32` and the like override it. Locals are refused.
   - Cost of sampling every 64 cycles: about 1 % (3.41x against 3.46x realtime, servo sketch).
+- An inputs entry of `{serial: "text"}` feeds the UART receiver at the start of the step. Text sent
+  before the firmware has called `Serial.begin()` is dropped, as on real hardware: the receiver is
+  not enabled yet. (anvil-motion found this with an input at t = 1 ms.) Send it after setup().
+- `sim.inputs` entries carry `label` ("Button on D2") and `board_pins` (["D2"]), found by tracing
+  the wiring to the board with power and ground left out.
 
 ## The original proposal
 
