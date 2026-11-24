@@ -48,11 +48,44 @@ def kicad_cli() -> list[str]:
     raise KiCadError("KiCad not found: set ANVIL_CIRCUITS_KICAD or run the ownbox setup")
 
 
-def run(args: list[str], cwd: str | Path | None = None, timeout: float = 300) -> str:
+def kicad_env() -> dict[str, str]:
+    """Environment for our KiCad: its own config dir with the stock library tables.
+
+    Headless KiCad has no global sym-lib-table/fp-lib-table until someone runs
+    the GUI once, so every ERC warned "configuration does not include library
+    'Device'". We give our install a private KICAD_CONFIG_HOME under the tool
+    home, seeded from KiCad's template, so the user's own KiCad config (if any)
+    is never touched.
+    """
+    env = dict(os.environ)
+    share = home() / "kicad" / "app" / "share" / "kicad"
+    if not share.is_dir():
+        return env
+    cfg = home() / "kicad" / "config"
+    ver = cfg / "10.0"
+    if not (ver / "sym-lib-table").exists():
+        ver.mkdir(parents=True, exist_ok=True)
+        for t in ("sym-lib-table", "fp-lib-table"):
+            (ver / t).write_text((share / "template" / t).read_text())
+    env.update({
+        "KICAD_CONFIG_HOME": str(cfg),
+        "KICAD10_SYMBOL_DIR": str(share / "symbols"),
+        "KICAD10_FOOTPRINT_DIR": str(share / "footprints"),
+        "KICAD10_3DMODEL_DIR": str(share / "3dmodels"),
+        "KICAD10_TEMPLATE_DIR": str(share / "template"),
+    })
+    return env
+
+
+def run(args: list[str], cwd: str | Path | None = None, timeout: float = 300,
+        ok_codes: tuple[int, ...] = (0,)) -> str:
+    """ok_codes: e.g. (0, 2) for STEP export, which exits 2 when 3D models are missing
+    but still writes the file."""
     cmd = limits.capped(kicad_cli() + args, limits.KICAD_MEMORY)
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                       env=kicad_env())
     err = "\n".join(l for l in p.stderr.splitlines() if l.strip() and not _NOISE.search(l))
-    if p.returncode != 0:
+    if p.returncode not in ok_codes:
         raise KiCadError(f"kicad-cli {' '.join(args[:3])} failed ({p.returncode}): {err[-2000:]}")
     return p.stdout
 

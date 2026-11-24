@@ -186,3 +186,56 @@ def test_esp32_micropython_run(fixture_project, tmp_path) -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_sim_script_timed_inputs(fixture_project, tmp_path) -> None:
+    """sim.script: button pressed from 0.3 to 0.5 s of SIMULATED time, LED follows."""
+    try:
+        firmware.arduino_cli()
+    except firmware.FirmwareError:
+        pytest.skip("arduino-cli not installed")
+    proj = tmp_path / "p"
+    shutil.copytree(fixture_project("pic_programmer"), proj)
+    btn = """void setup() { pinMode(2, INPUT_PULLUP); pinMode(13, OUTPUT); Serial.begin(115200); }
+int last = -1;
+void loop() { int p = digitalRead(2) == LOW; digitalWrite(13, p);
+  if (p != last) { Serial.println(p ? "down" : "up"); last = p; } }
+"""
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7898))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7898", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj))
+                for part in ({"id": "uno", "type": "wokwi-arduino-uno"},
+                             {"id": "btn", "type": "wokwi-pushbutton"}, {"id": "led", "type": "wokwi-led"}):
+                    await call("wiring.op", op="part.add", part=part)
+                for a, b in (("uno:2", "btn:1.l"), ("btn:2.r", "uno:GND.2"), ("uno:13", "led:A"),
+                             ("led:C", "uno:GND.1")):
+                    await call("wiring.op", op="wire.add", **{"from": a, "to": b})
+                await call("fw.write", name="btn", file="btn.ino", text=btn)
+                r = (await call("sim.script", firmware="btn", seconds=1.0,
+                                inputs=[{"at_s": 0.3, "part": "btn", "control": "pressed", "value": True},
+                                        {"at_s": 0.5, "part": "btn", "control": "pressed", "value": False}],
+                                expect=[{"serial": "up\\r\\ndown\\r\\nup"},
+                                        {"led": {"id": "led", "min": 0.15, "max": 0.25}},
+                                        {"led": {"id": "led", "min": 0.9}, "from_s": 0.32, "to_s": 0.48},
+                                        {"led": {"id": "led", "max": 0.05}, "from_s": 0.55}]))["result"]
+                assert r["passed"], r["expect"]
+                assert r["t_sim"] >= 1.0
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import traceback
 from collections.abc import Awaitable, Callable
@@ -74,6 +75,7 @@ class Service:
             "sim.serial_write": self.sim_serial_write,
             "sim.pins": self.sim_pins,
             "sim.expect": self.sim_expect,
+            "sim.script": self.sim_script,
         }
         self.wirings: dict[str, Wiring] = {}
         self.sim: Run | None = None
@@ -372,10 +374,61 @@ class Service:
             self.sim = None
         return {"ok": True}
 
-    async def sim_input(self, part: str, control: str, value: Any) -> dict[str, Any]:
+    async def sim_input(self, part: str, control: str, value: Any,
+                        at_s: float | None = None) -> dict[str, Any]:
+        """Apply an input now, or at simulated time at_s (queued in the runtime)."""
         await self._need_sim().send({"op": "input", "part": part, "control": control,
-                                     "value": value})
+                                     "value": value, "at_s": at_s})
         return {"ok": True}
+
+    async def sim_script(self, seconds: float, inputs: list[dict[str, Any]] | None = None,
+                         expect: list[dict[str, Any]] | None = None, wiring: str | None = None,
+                         **kw: Any) -> dict[str, Any]:
+        """Run firmware for exactly `seconds` of simulated time with timed inputs, then judge.
+
+        inputs: [{at_s, part, control, value}]. expect: [{serial: regex}] (anywhere in
+        the run's output) or [{led: {id, min, max}, from_s?, to_s?}] (on-time fraction
+        over that window of simulated time). AVR and RP2040 run as fast as the CPU
+        allows; the ESP32 runs in real time, so a 10 s script takes 10 s there.
+        """
+        if seconds <= 0 or seconds > 600:
+            raise RpcError("validation", "seconds must be in (0, 600]")
+        start = await self.sim_start(wiring=wiring, speed=1000.0, **kw)
+        run = self._need_sim()
+        for i in inputs or []:
+            await run.send({"op": "input", "part": i["part"], "control": i["control"],
+                            "value": i["value"], "at_s": i.get("at_s", 0)})
+        got = await run.until(seconds, wall_timeout=max(60.0, seconds * 20))
+        await self.sim_stop()
+        frames = got["frames"]
+        serial = "".join(f.get("serial", "") for f in frames)
+        results = []
+        for e in expect or []:
+            if "serial" in e:
+                m = re.search(e["serial"], serial)
+                results.append({**e, "passed": bool(m), "match": m.group(0) if m else None})
+            elif "led" in e:
+                lo, hi = e.get("from_s", 0.0), e.get("to_s", seconds)
+                num = den = 0.0
+                prev = 0.0
+                for f in frames:
+                    t = f.get("t_sim", 0.0)
+                    dt = t - prev
+                    mid = (t + prev) / 2
+                    prev = t
+                    if lo <= mid <= hi and dt > 0:
+                        num += f.get("leds", {}).get(e["led"]["id"], 0.0) * dt
+                        den += dt
+                b = num / den if den else None
+                ok = b is not None and e["led"].get("min", 0) <= b <= e["led"].get("max", 1)
+                results.append({**e, "passed": ok, "brightness": b})
+            else:
+                raise RpcError("validation", f"unknown expectation {e}")
+        last = got["last"]
+        return {"run_id": start["run_id"], "t_sim": last.get("t_sim"), "state": last.get("state"),
+                "serial": serial[-4000:], "leds": last.get("leds", {}),
+                "servos": last.get("servos", {}), "expect": results,
+                "passed": all(r["passed"] for r in results)}
 
     async def sim_serial_write(self, text: str) -> dict[str, Any]:
         await self._need_sim().send({"op": "serial", "text": text})

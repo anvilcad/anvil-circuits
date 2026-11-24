@@ -74,6 +74,8 @@ export class Simulation {
   private frameStart = 0;
   private evaluating = false;
   private script: string | null;
+  // inputs queued for a simulated time: [at_s, part, control, value], sorted by at_s
+  private timed: [number, string, string, unknown][] = [];
   private bootLog = '';
 
   // image: Intel HEX text for AVR, UF2 bytes (or base64 text) for RP2040
@@ -207,13 +209,36 @@ export class Simulation {
   // -- running and frames ---------------------------------------------------
   get tSim() { return this.board.tSim; }
 
-  runFor(seconds: number) { this.board.runFor(seconds); }
+  // Queue an input for simulated time at_s. Stepped boards split runFor at that
+  // instant; async boards (ESP32) apply it on the first frame at or after it.
+  schedule(atS: number, part: string, control: string, value: unknown) {
+    if (atS <= this.tSim) { this.input(part, control, value); return; }
+    this.timed.push([atS, part, control, value]);
+    this.timed.sort((a, b) => a[0] - b[0]);
+  }
+
+  private applyDue() {
+    while (this.timed.length && this.timed[0][0] <= this.tSim + 1e-12) {
+      const [, part, control, value] = this.timed.shift()!;
+      this.input(part, control, value);
+    }
+  }
+
+  runFor(seconds: number) {
+    const end = this.tSim + seconds;
+    while (this.tSim < end - 1e-12) {
+      const next = this.timed.length ? Math.min(this.timed[0][0], end) : end;
+      this.board.runFor(Math.max(0, next - this.tSim));
+      this.applyDue();
+    }
+  }
 
   get async() { return Boolean(this.board.async); }
 
   stop() { this.board.stop?.(); }
 
   frame(state: Frame['state'] = 'running', pins = false): Frame {
+    if (this.board.async) this.applyDue();
     const now = this.board.tSim;
     const span = Math.max(1e-9, now - this.frameStart);
     const leds: Record<string, number> = {};

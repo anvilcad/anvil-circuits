@@ -124,3 +124,21 @@ test('serial input reaches the firmware', () => {
   s.runFor(0.05);
   assert.equal(s.frame().serial, 'ABC');
 });
+
+test('inputs scheduled at a simulated time land exactly then', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'btn', type: 'wokwi-pushbutton' }, { id: 'led', type: 'wokwi-led' }],
+    wires: [
+      { id: 'a', from: 'uno:2', to: 'btn:1.l' }, { id: 'b', from: 'btn:2.r', to: 'uno:GND.2' },
+      { id: 'c', from: 'uno:13', to: 'led:A' }, { id: 'd', from: 'led:C', to: 'uno:GND.1' },
+    ],
+  };
+  const s = new Simulation(w, hex('button'));
+  s.schedule(0.3, 'btn', 'pressed', true);
+  s.schedule(0.5, 'btn', 'pressed', false);
+  s.runFor(0.2); assert.equal(s.frame().leds.led, 0);
+  s.runFor(0.2); const f = s.frame();          // 0.2..0.4 s: pressed from 0.3
+  assert.ok(Math.abs(f.leds.led - 0.5) < 0.02, `led ${f.leds.led}`);
+  s.runFor(0.2); const g = s.frame();          // 0.4..0.6 s: released at 0.5
+  assert.ok(Math.abs(g.leds.led - 0.5) < 0.02, `led ${g.leds.led}`);
+});

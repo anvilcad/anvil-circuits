@@ -137,6 +137,22 @@ class Run:
         return {"passed": bool(matched), "t_sim": f.get("t_sim"), "waited_s": f.get("t_sim", 0) - t0,
                 "serial": seen["serial"][-4000:], "leds": f.get("leds", {})}
 
+    async def until(self, t_sim: float, wall_timeout: float) -> dict[str, Any]:
+        """Wait for the first frame at or past simulated time t_sim, collecting frames."""
+        frames: list[dict[str, Any]] = []
+
+        def pred(f: dict[str, Any]) -> bool:
+            frames.append(f)
+            return f.get("t_sim", 0) >= t_sim or f.get("state") in ("crashed", "halted")
+
+        fut: asyncio.Future[Any] = asyncio.get_event_loop().create_future()
+        self.waiters.append((pred, fut))
+        try:
+            last = await asyncio.wait_for(fut, wall_timeout)
+        finally:
+            self.waiters = [w for w in self.waiters if w[1] is not fut]
+        return {"last": last, "frames": frames}
+
     async def stop(self) -> None:
         if self.proc and self.proc.returncode is None:
             try:
