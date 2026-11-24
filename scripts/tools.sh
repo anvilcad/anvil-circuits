@@ -277,6 +277,8 @@ esp32() {
       log "skipped ESP32 emulator build (rerun with ANVIL_CIRCUITS_BUILD_ESP32=1 scripts/tools.sh install esp32)"; return
     fi
     [ -d "$s/.git" ] || git clone -q -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"
+    # a cache cloned before the switch to SSH still has its HTTPS remote: rewrite it
+    git -C "$s" remote set-url origin "$ESP32_QEMU_REPO"
     git -C "$s" fetch -q origin "$ESP32_QEMU_COMMIT" 2>/dev/null || true
     git -C "$s" checkout -q "$ESP32_QEMU_COMMIT"
     uv venv -q "$H/cache/buildvenv" 2>/dev/null || true
