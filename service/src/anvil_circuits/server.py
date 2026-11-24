@@ -452,6 +452,7 @@ class Service:
             await self.sim.stop()
         self._run_seq += 1
         run = Run(f"sim-{self._run_seq:04d}", self.notify)
+        run.firmware = name  # type: ignore[attr-defined]
         await run.start(w.doc, load)
         if not paused:  # paused: loaded and held at t = 0 for a caller that owns the clock
             await run.send({"op": "start", "speed": speed})
@@ -479,7 +480,8 @@ class Service:
 
     async def sim_step(self, seconds: float, pins: list[str] | None = None,
                        inputs: list[dict[str, Any]] | None = None,
-                       sub: float | None = None) -> dict[str, Any]:
+                       sub: float | None = None, trace: dict[str, Any] | None = None,
+                       watch: list[str] | None = None) -> dict[str, Any]:
         """Advance exactly `seconds` of simulated time.
 
         With `pins` this is the lockstep call for co-simulation (anvil-motion): `inputs`
@@ -497,7 +499,28 @@ class Service:
         if pins is None:
             await self._need_sim().send({"op": "step", "seconds": seconds})
             return {"ok": True}
-        return await self._need_sim().pstep(seconds, pins, inputs, sub)
+        run = self._need_sim()
+        if not trace and not watch:
+            return await run.pstep(seconds, pins, inputs, sub)
+        # line trace and global watch (AVR): names and addresses come from the build's ELF
+        from . import trace as tr
+        p = self.need_project()
+        fw = getattr(run, "firmware", None)
+        elf = p.root / ".anvil-circuits" / "build" / str(fw) / f"{fw}.ino.elf"
+        if not fw or not elf.exists():
+            raise RpcError("validation", "trace/watch need an Arduino (AVR) build of the running firmware")
+        try:
+            wl, types = tr.resolve_watch(elf, watch or [])
+        except tr.TraceError as e:
+            raise RpcError("validation", str(e)) from None
+        every = int((trace or {}).get("every", 64)) if trace is not None else None
+        r = await run.pstep(seconds, pins, inputs, sub, every, wl)
+        if "pc_hits" in r:
+            r["lines"] = await asyncio.to_thread(tr.lines, elf, r.pop("pc_hits"),
+                                                 p.root / "firmware" / str(fw))
+        if "vars_raw" in r:
+            r["vars"] = tr.decode_vars(r.pop("vars_raw"), types)
+        return r
 
     async def sim_stats(self) -> dict[str, Any]:
         st = await self._need_sim().stats()

@@ -363,3 +363,55 @@ def test_lockstep_step_over_rpc(fixture_project, tmp_path) -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_trace_and_watch(fixture_project, tmp_path) -> None:
+    """CR-motion-3 item 4: sketch lines with hit counts, and globals by name."""
+    try:
+        firmware.arduino_cli()
+    except firmware.FirmwareError:
+        pytest.skip("arduino-cli not installed")
+    proj = tmp_path / "p"
+    shutil.copytree(fixture_project("pic_programmer"), proj)
+    stick = (Path(__file__).resolve().parents[2] / "runtime" / "test" / "sketches" / "stick" /
+             "stick.ino").read_text()
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7885))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7885", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj))
+                for part in ({"id": "uno", "type": "wokwi-arduino-uno"},
+                             {"id": "js", "type": "wokwi-analog-joystick"}):
+                    await call("wiring.op", op="part.add", part=part)
+                for a, b in (("js:VCC", "uno:5V"), ("js:GND", "uno:GND.1"), ("js:HORZ", "uno:A0")):
+                    await call("wiring.op", op="wire.add", **{"from": a, "to": b})
+                await call("fw.write", name="stick", file="stick.ino", text=stick)
+                assert "result" in await call("sim.start", firmware="stick", paused=True)
+                r = (await call("sim.step", seconds=0.1, sub=0.01, pins=["2"],
+                                inputs=[{"part": "js", "control": "x", "value": 1}],
+                                trace={"every": 64}, watch=["loops", "lastX"]))["result"]
+                sketch = [x for x in r["lines"] if x["file"] == "stick.ino"]
+                assert sketch and all(isinstance(x["line"], int) for x in sketch), r["lines"][:5]
+                assert {x["line"] for x in sketch} & {8, 9, 10}, sketch  # the loop body
+                assert r["vars"]["lastX"] == 1023 and r["vars"]["loops"] > 100, r["vars"]
+                bad = await call("sim.step", seconds=0.01, pins=["2"], watch=["y"])
+                assert "locals are not watchable" in bad["error"]["message"]
+                ins = {i["type"] for i in (await call("sim.inputs"))["result"]}
+                assert "wokwi-analog-joystick" in ins
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

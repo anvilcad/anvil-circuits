@@ -82,6 +82,11 @@ export class Simulation {
   private servos: Servo[] = [];
   private oleds = new Map<string, SSD1306>();
   private heaters: Heater[] = [];
+  // analog joystick: x, y in -1..1 (wipers HORZ/VERT between VCC and GND; -1 -> 0 V,
+  // +1 -> VCC; y = +1 is up); pressed joins SEL to GND (active low, as on the module)
+  private sticks = new Map<string, { x: number; y: number; pressed: boolean }>();
+  // slide switch: position 0 joins pin 2 to pin 1, position 1 joins pin 2 to pin 3
+  private slides = new Map<string, number>();
   private ntcs: Ntc[] = [];
   private serialOut = '';
   private frameNo = 0;
@@ -118,6 +123,8 @@ export class Simulation {
       if (p.type === 'wokwi-servo') this.servos.push({ id: p.id, high: false, rise: 0, pulseUs: null });
       if (p.type === 'wokwi-potentiometer') this.pots.set(p.id, Number(p.attrs?.value ?? 0.5));
       if (p.type === 'wokwi-ssd1306') this.oleds.set(p.id, new SSD1306(Number(p.attrs?.i2cAddress ?? 0x3c)));
+      if (p.type === 'wokwi-analog-joystick') this.sticks.set(p.id, { x: 0, y: 0, pressed: false });
+      if (p.type === 'wokwi-slide-switch') this.slides.set(p.id, Number(p.attrs?.value ?? 0) ? 1 : 0);
       if (p.type === 'anvil-heater') {
         const a = p.attrs ?? {};
         const Ta = Number(a.ambient_C ?? 25);
@@ -152,6 +159,8 @@ export class Simulation {
   private rebuild() {
     const sw: [string, string][] = [];
     for (const id of this.pressed) sw.push([`${id}:1.l`, `${id}:2.l`]);
+    for (const [id, j] of this.sticks) if (j.pressed) sw.push([`${id}:SEL`, `${id}:GND`]);
+    for (const [id, v] of this.slides) sw.push([`${id}:2`, `${id}:${v ? 3 : 1}`]);
     this.nets = buildNets(this.wiring, sw);
   }
 
@@ -183,6 +192,14 @@ export class Simulation {
         const T = (h ? h.T : n.T) + 273.15;
         const r = n.r25 * Math.exp(n.beta * (1 / T - 1 / 298.15));
         volts.set(out, gnd + (vcc - gnd) * n.rFixed / (n.rFixed + r));
+      }
+      for (const [id, j] of this.sticks) {
+        const hi = volts.get(this.netOf(id, 'VCC')), lo = volts.get(this.netOf(id, 'GND'));
+        if (hi === undefined || lo === undefined) continue;
+        for (const [pin, v] of [['HORZ', j.x], ['VERT', j.y]] as [string, number][]) {
+          const n = this.netOf(id, pin);
+          if (!volts.has(n)) volts.set(n, lo + ((v + 1) / 2) * (hi - lo));
+        }
       }
       for (const [id, value] of this.pots) {
         const hi = volts.get(this.netOf(id, 'VCC')), lo = volts.get(this.netOf(id, 'GND'));
@@ -273,6 +290,13 @@ export class Simulation {
     if (!p) throw new Error(`no part ${part}`);
     if (p.type === 'wokwi-pushbutton' && control === 'pressed') {
       if (value) this.pressed.add(part); else this.pressed.delete(part);
+      this.rebuild();
+    } else if (p.type === 'wokwi-analog-joystick' && (control === 'x' || control === 'y' || control === 'pressed')) {
+      const j = this.sticks.get(part)!;
+      if (control === 'pressed') { j.pressed = Boolean(value); this.rebuild(); }
+      else j[control] = Math.min(1, Math.max(-1, Number(value)));
+    } else if (p.type === 'wokwi-slide-switch' && control === 'position') {
+      this.slides.set(part, Number(value) ? 1 : 0);
       this.rebuild();
     } else if (p.type === 'wokwi-ntc-temperature-sensor' && control === 'temperature') {
       const n = this.ntcs.find((x) => x.id === part)!;
@@ -372,6 +396,30 @@ export class Simulation {
   // the step. Only stepped boards (AVR, RP2040) can do this; the ESP32 runs free.
   stepPins(seconds: number, pins: string[], inputs: { part: string; control: string; value: unknown }[] = []) {
     if (this.board.async) throw new Error('esp32 cannot lockstep; see EMULATOR_TIMING.md');
+    return this.stepPinsInner(seconds, pins, inputs);
+  }
+
+  // trace: sample the PC every `every` cycles over the call (AVR only); watch: read
+  // globals at the end ({name, addr, size} resolved by the service from the ELF)
+  traceStart(every: number | undefined) {
+    const b = this.board as any;
+    if (!every) return;
+    if (typeof b.setSampling !== 'function') throw new Error('line trace is AVR-only for now');
+    b.setSampling(every);
+  }
+
+  traceEnd(every: number | undefined, watch: { name: string; addr: number; size: number }[]) {
+    const b = this.board as any;
+    const out: Record<string, unknown> = {};
+    if (every) { out.pc_hits = b.takeSamples(); b.setSampling(0); }
+    if (watch.length) {
+      if (typeof b.readData !== 'function') throw new Error('watch is AVR-only for now');
+      out.vars_raw = Object.fromEntries(watch.map((w) => [w.name, b.readData(w.addr, w.size)]));
+    }
+    return out;
+  }
+
+  private stepPinsInner(seconds: number, pins: string[], inputs: { part: string; control: string; value: unknown }[] = []) {
     for (const i of inputs) this.input(i.part, i.control, i.value);
     for (const p of pins) {
       if (!this.board.pins.includes(p)) throw new Error(`no pin ${p} on this board`);

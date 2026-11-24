@@ -258,3 +258,25 @@ test('lockstep replies carry what the app would draw: serial since the last call
   assert.match(r2.display.serial, /^off\r\n$/);           // only what is new since the last call
   assert.ok(Math.abs(r2.display.leds.led - 0.5) < 0.01, `led ${r2.display.leds.led}`);
 });
+
+test('analog joystick and slide switch', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'js', type: 'wokwi-analog-joystick' }, { id: 'sw', type: 'wokwi-slide-switch' }],
+    wires: [
+      { id: 'a', from: 'js:VCC', to: 'uno:5V' }, { id: 'b', from: 'js:GND', to: 'uno:GND.1' },
+      { id: 'c', from: 'js:HORZ', to: 'uno:A0' }, { id: 'd', from: 'js:VERT', to: 'uno:A1' },
+      { id: 'e', from: 'js:SEL', to: 'uno:2' },
+      { id: 'f', from: 'sw:1', to: 'uno:GND.2' }, { id: 'g', from: 'sw:3', to: 'uno:5V' },
+      { id: 'h', from: 'sw:2', to: 'uno:3' }],
+  };
+  const s = new Simulation(w, hex('stick'));
+  const last = (t: string) => t.trim().split('\n').at(-1)!;
+  s.runFor(0.2);
+  let line = last(s.frame().serial);
+  assert.match(line, /x=51[12] y=51[12] sel=1 sw=0/, line);       // centred, released, switch at 0
+  s.input('js', 'x', 1); s.input('js', 'y', -1); s.input('js', 'pressed', true);
+  s.input('sw', 'position', 1);
+  s.runFor(0.2);
+  line = last(s.frame().serial);
+  assert.match(line, /x=1023 y=0 sel=0 sw=1/, line);
+});

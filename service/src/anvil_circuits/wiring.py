@@ -26,7 +26,8 @@ from typing import Any
 
 PART_TYPES = {
     "wokwi-arduino-uno", "wokwi-arduino-nano", "wokwi-pi-pico", "wokwi-esp32-devkit", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
-    "wokwi-servo", "wokwi-ssd1306", "wokwi-ntc-temperature-sensor",
+    "wokwi-servo", "wokwi-ssd1306", "wokwi-ntc-temperature-sensor", "wokwi-analog-joystick",
+    "wokwi-slide-switch",
     # ours, not a wokwi-element: MOSFET + heater element with a first-order thermal model
     "anvil-heater",
 }
@@ -36,6 +37,14 @@ PART_TYPES = {
 CONTROLS: dict[str, list[dict[str, object]]] = {
     "wokwi-pushbutton": [{"control": "pressed", "kind": "bool"}],
     "wokwi-potentiometer": [{"control": "value", "kind": "range", "range": [0.0, 1.0]}],
+    "wokwi-analog-joystick": [
+        {"control": "x", "kind": "range", "range": [-1.0, 1.0],
+         "note": "HORZ wiper: -1 = 0 V, +1 = VCC, 0 = mid-supply"},
+        {"control": "y", "kind": "range", "range": [-1.0, 1.0],
+         "note": "VERT wiper: -1 = 0 V, +1 = VCC (up), 0 = mid-supply"},
+        {"control": "pressed", "kind": "bool", "note": "joins SEL to GND (active low)"}],
+    "wokwi-slide-switch": [{"control": "position", "kind": "range", "range": [0, 1],
+                            "note": "0: pin 2 joined to pin 1; 1: pin 2 joined to pin 3"}],
     "wokwi-ntc-temperature-sensor": [{"control": "temperature", "kind": "range",
                                       "range": [-55.0, 125.0], "unit": "degC",
                                       "note": "ignored while the part is coupled to a heater (attrs.thermal)"}],

@@ -64,6 +64,25 @@ marked "by construction".
   `sub` must be at least 0.5 ms. Measured with one servo on a loaded box: 0.40 ms of wall time per
   simulated ms, against 0.87 ms with 1 ms round trips.
 
+## Live control (CR-motion-3, built 2026-11-24)
+
+- Every `sim.step` with `pins` also returns `display`: `{serial, leds, servos, displays, heaters?}`.
+  `serial` is the text emitted since the previous call; LED brightness and servo angle are over the
+  call. While a caller owns the clock no `sim.frame` is pushed, so this is how the app sees the board.
+- `sim.inputs {wiring?}` lists each part's controls:
+  - pushbutton `pressed`;
+  - potentiometer `value` (0 to 1);
+  - analog joystick `x` and `y` (-1 to 1) and `pressed`;
+  - slide switch `position`;
+  - NTC `temperature`.
+  All of them apply before the step runs.
+- `trace: {every: 64}` and `watch: ["loops", "lastX:i16"]` (AVR only):
+  - `lines: [{file, line, hits}]`: sketch lines with program-counter samples. Everything outside the
+    sketch is summed as `{file: "library"}`.
+  - `vars: {name: value}`: globals read at the end of the call. The type defaults by size (1 byte
+    u8, 2 bytes i16, 4 bytes i32); `:f32` and the like override it. Locals are refused.
+  - Cost of sampling every 64 cycles: about 1 % (3.41x against 3.46x realtime, servo sketch).
+
 ## The original proposal
 
 circuitsd already has `sim.step {seconds}` (runs exactly that much simulated time, then

@@ -97,9 +97,15 @@ function handle(cmd: Record<string, any>) {
       // lockstep for co-simulation: the caller owns the clock, so free-running stops
       if (!sim) throw new Error('nothing loaded');
       setRunning(false);
-      emit('pstep', cmd.sub
-        ? sim.stepPinsSub(Number(cmd.seconds), Number(cmd.sub), cmd.pins ?? [], cmd.inputs ?? [])
-        : { ...sim.stepPins(Number(cmd.seconds), cmd.pins ?? [], cmd.inputs ?? []), display: sim.display() });
+      {
+        // trace / watch (CR-motion-3): the service resolves names to addresses
+        const every = cmd.trace?.every ? Number(cmd.trace.every) : undefined;
+        sim.traceStart(every);
+        const r: any = cmd.sub
+          ? sim.stepPinsSub(Number(cmd.seconds), Number(cmd.sub), cmd.pins ?? [], cmd.inputs ?? [])
+          : { ...sim.stepPins(Number(cmd.seconds), cmd.pins ?? [], cmd.inputs ?? []), display: sim.display() };
+        emit('pstep', { ...r, ...sim.traceEnd(every, cmd.watch ?? []) });
+      }
       break;
     case 'stats':
       if (!sim) throw new Error('nothing loaded');
