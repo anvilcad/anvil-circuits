@@ -38,7 +38,28 @@ marked "by construction".
   edges at exact simulated times, so any edge rate the firmware can count works). On ESP32 it
   is limited by the asynchronous delivery: edges faster than a few hundred Hz are unreliable.
 
-## What lockstep looks like (proposal, for the CR)
+## The lockstep API (built 2026-11-24, agreed with anvil-motion)
+
+- `sim.start {firmware, wiring?, paused: true}` loads the firmware and holds it at t = 0.
+- `sim.step {seconds, pins: ["9", "A0"], inputs?: [{part, control, value}]}`:
+  - `inputs` apply at the START of the step.
+  - The step runs exactly `seconds` of simulated time.
+  - It replies `{t_sim, pins: {pin: {level, duty, last_pulse_us, edges, edges_truncated?}}}`.
+  - `duty` is over the step.
+  - `last_pulse_us` is the last COMPLETE high pulse. It is held across steps without edges and is null before the first one.
+  - `edges` lists `[t, level]` pairs, capped at 64 per step.
+  - Free-running stops on the first such call, and the emulator holds still between calls.
+- Steps target ABSOLUTE simulated time. An instruction can overshoot a target by up to 4 cycles
+  (250 ns). That overshoot is absorbed by the next step instead of adding up. Measured: 300 steps of
+  1 ms end 62.5 ns past 0.3 s. Relative steps had drifted up to ~56 us.
+- Measured round trip over JSON-RPC on archserver: 0.86 ms per 1 ms step, of which emulation is
+  0.34 ms. A coupled run on its own is therefore about 1.16x real time, before the physics step's own
+  cost.
+- Servo pulses read 543.4-544.4 us for write(0). The +-0.5 us comes from the Servo library's own
+  interrupt timing, reproduced cycle-accurately; it is not emulator noise.
+- The ESP32 refuses with "esp32 cannot lockstep; see EMULATOR_TIMING.md".
+
+## The original proposal
 
 circuitsd already has `sim.step {seconds}` (runs exactly that much simulated time, then
 pushes a frame) and `sim.input {..., at_s}`. For a 1 ms co-simulation the missing piece is a

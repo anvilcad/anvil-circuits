@@ -417,7 +417,8 @@ class Service:
         return self.sim
 
     async def sim_start(self, firmware_name: str | None = None, wiring: str | None = None,
-                        speed: float = 1.0, build: bool = True, **kw: Any) -> dict[str, Any]:
+                        speed: float = 1.0, build: bool = True, paused: bool = False,
+                        **kw: Any) -> dict[str, Any]:
         """Build (if asked) and run firmware on the wiring diagram's board.
 
         `firmware` is accepted as an alias of `firmware_name` (the app's mock uses it).
@@ -451,7 +452,8 @@ class Service:
         self._run_seq += 1
         run = Run(f"sim-{self._run_seq:04d}", self.notify)
         await run.start(w.doc, load)
-        await run.send({"op": "start", "speed": speed})
+        if not paused:  # paused: loaded and held at t = 0 for a caller that owns the clock
+            await run.send({"op": "start", "speed": speed})
         self.sim = run
         return {"run_id": run.run_id, "board": w.doc["board"]}
 
@@ -467,9 +469,23 @@ class Service:
         await self._need_sim().send({"op": "reset"})
         return {"ok": True}
 
-    async def sim_step(self, seconds: float) -> dict[str, Any]:
-        await self._need_sim().send({"op": "step", "seconds": seconds})
-        return {"ok": True}
+    async def sim_step(self, seconds: float, pins: list[str] | None = None,
+                       inputs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Advance exactly `seconds` of simulated time.
+
+        With `pins` this is the lockstep call for co-simulation (anvil-motion): `inputs`
+        apply at the start of the step, and the reply is {t_sim, pins: {pin: {level,
+        duty over the step, last_pulse_us (last COMPLETE high pulse, held across steps
+        without edges; null before the first), edges: [[t, level]] capped at 64 with
+        edges_truncated}}}. Free-running stops on the first such call: the caller owns
+        the clock and the emulator holds still between calls. The ESP32 cannot do this.
+        Without `pins`: the old behaviour (one display frame is pushed)."""
+        if seconds <= 0 or seconds > 60:
+            raise RpcError("validation", "seconds must be in (0, 60]")
+        if pins is None:
+            await self._need_sim().send({"op": "step", "seconds": seconds})
+            return {"ok": True}
+        return await self._need_sim().pstep(seconds, pins, inputs)
 
     async def sim_stats(self) -> dict[str, Any]:
         st = await self._need_sim().stats()

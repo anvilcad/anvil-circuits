@@ -54,8 +54,10 @@ export class Pico implements Board {
 
   get tSim() { return this.clock.nanos / 1e9; }
 
-  runFor(seconds: number) {
-    const end = this.clock.nanos + seconds * 1e9;
+  runFor(seconds: number) { this.runUntil(this.tSim + seconds); }
+
+  runUntil(t: number) {
+    const end = t * 1e9;
     const { mcu, clock } = this;
     while (clock.nanos < end) {
       if (mcu.core.waiting) {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from websockets.asyncio.client import connect
@@ -289,6 +290,60 @@ def test_heater_showcase_run_to_power(tmp_path) -> None:
                 assert c["Q1"]["P_W"] < 0.005 and c["R5"]["basis"] == "run"
                 assert 0.28 < c["A1/LM1117IMPX-5.0"]["P_W"] < 0.33
                 assert c["A1/ATmega328P"]["basis"] == "estimate"
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_lockstep_step_over_rpc(fixture_project, tmp_path) -> None:
+    """anvil-motion's coupling: start paused, then sim.step {pins, inputs} once per ms."""
+    try:
+        firmware.arduino_cli()
+    except firmware.FirmwareError:
+        pytest.skip("arduino-cli not installed")
+    import time as _t
+    proj = tmp_path / "p"
+    shutil.copytree(fixture_project("pic_programmer"), proj)
+    servo = (Path(__file__).resolve().parents[2] / "runtime" / "test" / "sketches" / "servo" /
+             "servo.ino").read_text()
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7887))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7887", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj))
+                for part in ({"id": "uno", "type": "wokwi-arduino-uno"}, {"id": "sv", "type": "wokwi-servo"}):
+                    await call("wiring.op", op="part.add", part=part)
+                await call("wiring.op", op="wire.add", **{"from": "uno:9", "to": "sv:PWM"})
+                await call("fw.write", name="servo", file="servo.ino", text=servo)
+                assert "result" in await call("sim.start", firmware="servo", paused=True)
+                # held still while paused: no frames, no time passing
+                await asyncio.sleep(0.3)
+                r = (await call("sim.step", seconds=0.001, pins=["9"]))["result"]
+                assert r["t_sim"] < 0.0011, r
+                t0 = _t.perf_counter()
+                last = None
+                for _ in range(299):
+                    last = (await call("sim.step", seconds=0.001, pins=["9"]))["result"]
+                per_step_ms = (_t.perf_counter() - t0) / 299 * 1000
+                assert abs(last["t_sim"] - 0.3) < 1e-6
+                assert abs(last["pins"]["9"]["last_pulse_us"] - 544) < 5
+                print(f"\nlockstep round trip: {per_step_ms:.2f} ms per 1 ms step")
+                r = await call("sim.step", seconds=0.001, pins=["99"])
+                assert r["error"]["data"]["kind"] == "runtime" and "no pin 99" in r["error"]["message"]
         finally:
             srv.cancel()
 

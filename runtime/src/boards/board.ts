@@ -15,6 +15,9 @@ export interface Board {
   readonly i2c: { sda: string; scl: string } | null;  // hardware I2C pins
   readonly tSim: number;
   runFor(seconds: number): void;
+  // Run until an ABSOLUTE simulated time. Lockstep callers use this so an
+  // instruction's overshoot past one target is absorbed by the next.
+  runUntil(t: number): void;
   mode(pin: string): PinMode | undefined;
   input(pin: string, level: boolean, volts?: number): void;
   onPinChange(cb: () => void): void;

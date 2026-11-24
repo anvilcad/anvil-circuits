@@ -183,3 +183,50 @@ test('closed loop: PI firmware holds the heater module at 60 C through the NTC',
   assert.ok(Math.abs(d9 - 35 / (3.06 * 25)) < 0.06, `duty ${d9} vs ${35 / 76.5}`);
   assert.ok(before.t_sim < s.tSim);
 });
+
+test('lockstep pin summary: servo pulse per 1 ms step, held between edges', () => {
+  const w: Wiring = { parts: [uno, { id: 'sv', type: 'wokwi-servo' }],
+    wires: [{ id: 'a', from: 'uno:9', to: 'sv:PWM' }, { id: 'b', from: 'sv:GND', to: 'uno:GND.1' }] };
+  const s = new Simulation(w, hex('servo'));
+  let withPulse = 0;
+  let last: any = null;
+  for (let i = 0; i < 300; i++) {           // 0.3 s in 1 ms steps: firmware holds write(0)
+    const r = s.stepPins(0.001, ['9']);
+    const p = r.pins['9'] as any;
+    if (p.edges.length) withPulse++;
+    last = p;
+  }
+  // absolute stepping: off by at most one instruction (<= 4 cycles = 250 ns), never accumulating
+  assert.ok(Math.abs(s.tSim - 0.3) <= 250e-9, `tSim ${s.tSim}`);
+  // 50 Hz servo: edges in only some steps, but the last complete pulse persists
+  assert.ok(withPulse > 10 && withPulse < 60, `steps with edges ${withPulse}`);
+  assert.ok(last.last_pulse_us !== null && Math.abs(last.last_pulse_us - 544) < 5, `pulse ${last.last_pulse_us}`);
+});
+
+test('lockstep: inputs at the start of the step, duty over the step, edge cap', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'pot', type: 'wokwi-potentiometer', attrs: { value: 0.0 } }],
+    wires: [{ id: 'a', from: 'pot:VCC', to: 'uno:5V' }, { id: 'b', from: 'pot:GND', to: 'uno:GND.1' },
+            { id: 'c', from: 'pot:SIG', to: 'uno:A0' }],
+  };
+  const s = new Simulation(w, hex('pot'));
+  s.stepPins(0.2, ['9']);
+  const r = s.stepPins(0.2, ['9'], [{ part: 'pot', control: 'value', value: 0.5 }]);
+  // the firmware reads A0 every 50 ms, so the new duty shows from the next step on
+  const r2 = s.stepPins(0.2, ['9']);
+  assert.ok(Math.abs((r2.pins['9'] as any).duty - 0.5) < 0.03, `duty ${(r2.pins['9'] as any).duty}`);
+  // 490 Hz PWM over 0.2 s is ~196 edges: capped at 64 and flagged
+  assert.equal((r2.pins['9'] as any).edges.length, 64);
+  assert.equal((r2.pins['9'] as any).edges_truncated, true);
+  assert.ok(r.t_sim < r2.t_sim);
+  assert.throws(() => s.stepPins(0.001, ['99']), /no pin 99/);
+});
+
+test('stepping by amounts that are not whole cycles always advances (no spin)', () => {
+  // Regression: runUntil rounded to the nearest cycle, so a target in the first half
+  // of a cycle never advanced the core and Simulation.runFor spun forever.
+  const s = new Simulation({ parts: [uno], wires: [] }, hex('blink'));
+  for (let i = 0; i < 1000; i++) s.runFor(1.3e-8 * ((i % 7) + 1));  // fractions of a 62.5 ns cycle
+  s.runFor(0.0012345678);
+  assert.ok(s.tSim > 0.0012345678);
+});

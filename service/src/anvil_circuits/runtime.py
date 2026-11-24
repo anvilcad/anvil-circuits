@@ -49,6 +49,7 @@ class Run:
         self.waiters: list[tuple[Callable[[dict[str, Any]], bool], asyncio.Future[Any]]] = []
         self.error: str | None = None
         self.stats_fut: asyncio.Future[Any] | None = None
+        self.pstep_fut: asyncio.Future[Any] | None = None
 
     async def start(self, wiring: dict[str, Any], load: dict[str, Any]) -> None:
         """load: {"hex": text} for AVR, {"uf2_b64": ..., "script": ...} for RP2040."""
@@ -84,9 +85,14 @@ class Run:
                 self.loaded.set_result(ev)
             elif kind == "error":
                 self.error = ev.get("message")
+                if self.pstep_fut is not None and not self.pstep_fut.done():
+                    self.pstep_fut.set_exception(RuntimeError_(self.error or "step failed"))
                 if not self.loaded.done():
                     self.loaded.set_exception(RuntimeError_(self.error or "load failed"))
                 await self.notify("sim.error", {"run_id": self.run_id, "message": self.error})
+            elif kind == "pstep":
+                if self.pstep_fut is not None and not self.pstep_fut.done():
+                    self.pstep_fut.set_result(ev)
             elif kind == "stats":
                 if self.stats_fut is not None and not self.stats_fut.done():
                     self.stats_fut.set_result(ev)
@@ -179,6 +185,13 @@ class Run:
         finally:
             self.waiters = [w for w in self.waiters if w[1] is not fut]
         return {"last": last, "frames": frames}
+
+    async def pstep(self, seconds: float, pins: list[str],
+                    inputs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Lockstep: inputs at the start, exactly `seconds`, then a per-pin summary."""
+        self.pstep_fut = asyncio.get_event_loop().create_future()
+        await self.send({"op": "pstep", "seconds": seconds, "pins": pins, "inputs": inputs or []})
+        return await asyncio.wait_for(self.pstep_fut, 60)
 
     async def stats(self) -> dict[str, Any]:
         """Pin duties since the start of the run: {t_sim, span_s, duty: {pin: fraction}}."""

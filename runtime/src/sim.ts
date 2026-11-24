@@ -92,6 +92,10 @@ export class Simulation {
   private timed: [number, string, string, unknown][] = [];
   // per MCU pin: fraction of time driven high since start (for power from duty)
   private pinHigh = new Map<string, { high: boolean; since: number; acc: number }>();
+  // lockstep pin watch (stepPins): edges in the current step, last complete pulse
+  private watch = new Map<string, { edges: [number, number][]; truncated: boolean; rise: number | null;
+                                    lastPulseUs: number | null; level: number }>();
+  private inputLevel = new Map<string, number>();
   private t0 = 0;
   private bootLog = '';
 
@@ -193,11 +197,22 @@ export class Simulation {
         // async boards model their own pull resistors: leave floating pins alone
         if (v === undefined && b.async && !pull.has(n)) continue;
         const level = v !== undefined ? v > b.vcc / 2 : pull.get(n) ?? false;
+        this.inputLevel.set(pin, level ? 1 : 0);
         b.input(pin, level, v ?? (level ? b.vcc : 0));
       }
       const now = b.tSim;
       for (const pin of b.pins) {
         const high = b.mode(pin) === 'high';
+        const w = this.watch.get(pin);
+        if (w) {
+          const lvl = b.mode(pin) === 'high' ? 1 : (b.mode(pin) === 'low' ? 0 : (this.inputLevel.get(pin) ?? 0));
+          if (lvl !== w.level) {
+            if (w.edges.length < 64) w.edges.push([now, lvl]); else w.truncated = true;
+            if (lvl === 1) w.rise = now;
+            else if (w.rise !== null) { w.lastPulseUs = (now - w.rise) * 1e6; w.rise = null; }
+            w.level = lvl;
+          }
+        }
         let st = this.pinHigh.get(pin);
         if (!st) { st = { high: false, since: now, acc: 0 }; this.pinHigh.set(pin, st); }
         if (high !== st.high) {
@@ -290,13 +305,16 @@ export class Simulation {
     }
   }
 
+  private due = 0; // absolute simulated time the caller has asked for
+
   runFor(seconds: number) {
-    const end = this.tSim + seconds;
+    this.due = Math.max(this.due, 0) + seconds;
+    const end = this.due;
     while (this.tSim < end - 1e-12) {
       let next = this.timed.length ? Math.min(this.timed[0][0], end) : end;
       // thermal parts change between pin edges; re-evaluate every 10 ms of sim time
       if (this.heaters.length || this.ntcs.length) next = Math.min(next, this.tSim + 0.01);
-      this.board.runFor(Math.max(0, next - this.tSim));
+      this.board.runUntil(next);
       this.applyDue();
       if (this.heaters.length || this.ntcs.length) this.evaluate();
     }
@@ -350,6 +368,42 @@ export class Simulation {
 
   // Fraction of simulated time each MCU pin was driven high since `since_s`
   // (default: the start). Pins never driven high are left out.
+  // Lockstep: apply inputs now, run exactly `seconds`, report per pin what happened in
+  // the step. Only stepped boards (AVR, RP2040) can do this; the ESP32 runs free.
+  stepPins(seconds: number, pins: string[], inputs: { part: string; control: string; value: unknown }[] = []) {
+    if (this.board.async) throw new Error('esp32 cannot lockstep; see EMULATOR_TIMING.md');
+    for (const i of inputs) this.input(i.part, i.control, i.value);
+    for (const p of pins) {
+      if (!this.board.pins.includes(p)) throw new Error(`no pin ${p} on this board`);
+      if (!this.watch.has(p)) {
+        const m = this.board.mode(p);
+        const lvl = m === 'high' ? 1 : m === 'low' ? 0 : (this.inputLevel.get(p) ?? 0);
+        this.watch.set(p, { edges: [], truncated: false, rise: lvl === 1 ? this.tSim : null, lastPulseUs: null, level: lvl });
+      }
+      const w = this.watch.get(p)!;
+      w.edges = []; w.truncated = false;
+    }
+    const t0 = this.tSim;
+    const before = new Map(pins.map((p) => [p, this.highTime(p)]));
+    this.runFor(seconds);
+    const span = Math.max(1e-12, this.tSim - t0);
+    const out: Record<string, unknown> = {};
+    for (const p of pins) {
+      const w = this.watch.get(p)!;
+      const duty = (this.highTime(p) - before.get(p)!) / span;
+      out[p] = { level: w.level, duty: Math.round(Math.min(1, Math.max(0, duty)) * 1e6) / 1e6,
+                 last_pulse_us: w.lastPulseUs === null ? null : Math.round(w.lastPulseUs * 1000) / 1000,
+                 edges: w.edges, ...(w.truncated ? { edges_truncated: true } : {}) };
+    }
+    return { t_sim: this.tSim, pins: out };
+  }
+
+  private highTime(pin: string) {
+    const st = this.pinHigh.get(pin);
+    if (!st) return 0;
+    return st.acc + (st.high ? this.tSim - st.since : 0);
+  }
+
   stats(sinceS = 0) {
     const now = this.board.tSim;
     const span = Math.max(1e-9, now - Math.max(sinceS, this.t0));

@@ -85,7 +85,15 @@ export class Uno implements Board {
 
   get tSim() { return this.cpu.cycles / FREQ; }
 
-  runFor(seconds: number) { this.runTo(this.cpu.cycles + Math.round(seconds * FREQ)); }
+  runFor(seconds: number) { this.runUntil(this.tSim + seconds); }
+
+  runUntil(t: number) {
+    // Round UP: rounding to nearest left the core one cycle short of a target that
+    // fell in the first half of a cycle, and the caller's loop (tSim < end) then spun
+    // forever without the core advancing (found 2026-11-24, hung the Uno tests).
+    const target = Math.ceil(t * FREQ - 1e-6);
+    if (target > this.cpu.cycles) this.runTo(target);
+  }
 
   state(name: string): PinState | undefined {
     const p = PINS[name];

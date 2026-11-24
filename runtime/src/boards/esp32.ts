@@ -80,6 +80,8 @@ export class Esp32 implements Board {
 
   runFor(_seconds: number) { throw new Error('ESP32 runs in real time in QEMU; it cannot be stepped'); }
 
+  runUntil(_t: number) { throw new Error('esp32 cannot lockstep; see EMULATOR_TIMING.md'); }
+
   mode(pin: string): PinMode | undefined {
     const g = Number(pin.replace('GPIO', ''));
     if (!GPIOS.includes(g)) return undefined;
