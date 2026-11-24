@@ -125,42 +125,41 @@ arduino() {
 }
 
 esp32() {
-  local d="$H/esp32" v="$ESP32_QEMU_COMMIT"
+  # Version = QEMU commit + hash of our host.c, so a host change relinks.
+  local d="$H/esp32" hosth
+  hosth=$(sha256sum "$repo/backends/esp32/host.c" | cut -c1-12)
+  local v="$ESP32_QEMU_COMMIT+host-$hosth"
   if installed "$d" "$v" && [ -x "$d/esp32-host" ]; then log "esp32-host present"; return; fi
-  if ! tty_yes "Build the ESP32 emulator (QEMU fork, ~15 min, ~750 MB RAM, needs gcc, glib2, pixman, libgcrypt, libslirp)?" n; then
-    log "skipped ESP32 emulator build (rerun 'scripts/tools.sh install esp32' to add it)"; return
-  fi
   local s="$H/cache/qemu-lcgamboa"
-  [ -d "$s/.git" ] || git clone -q -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"
-  git -C "$s" fetch -q origin "$ESP32_QEMU_COMMIT" 2>/dev/null || true
-  git -C "$s" checkout -q "$ESP32_QEMU_COMMIT"
-  uv venv -q "$H/cache/buildvenv" 2>/dev/null || true
-  uv pip install -q -p "$H/cache/buildvenv" ninja meson
-  (cd "$s" && PATH="$H/cache/buildvenv/bin:$PATH" ./configure --target-list=xtensa-softmmu \
-     --disable-werror --enable-gcrypt --enable-slirp --disable-docs --disable-gtk --disable-sdl \
-     --disable-opengl --disable-vnc --disable-alsa --disable-pa --disable-pipewire --disable-jack \
-     --disable-oss --disable-sndio >"$s/ac-configure.log" 2>&1 \
-   && PATH="$H/cache/buildvenv/bin:$PATH" capped "$CAP_ESP32" make -j2 >"$s/ac-build.log" 2>&1)
-  (cd "$s/build" && rm -f qemu-system-xtensa \
-   && PATH="$H/cache/buildvenv/bin:$PATH" ninja -d keeprsp qemu-system-xtensa >/dev/null \
-   && cc -O2 -c -fPIE -o ac-host.o "$repo/backends/esp32/host.c" \
+  # The QEMU build tree is kept in the cache: when only host.c changed, relinking
+  # takes seconds instead of the full ~15 min build.
+  if [ ! -f "$s/build/qemu-system-xtensa.rsp" ] || [ "$(git -C "$s" rev-parse HEAD 2>/dev/null)" != "$ESP32_QEMU_COMMIT" ]; then
+    if ! tty_yes "Build the ESP32 emulator (QEMU fork, ~15 min, ~750 MB RAM, needs gcc, glib2, pixman, libgcrypt, libslirp)?" n \
+       && [ -z "${ANVIL_CIRCUITS_BUILD_ESP32:-}" ]; then
+      log "skipped ESP32 emulator build (rerun with ANVIL_CIRCUITS_BUILD_ESP32=1 scripts/tools.sh install esp32)"; return
+    fi
+    [ -d "$s/.git" ] || git clone -q -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"
+    git -C "$s" fetch -q origin "$ESP32_QEMU_COMMIT" 2>/dev/null || true
+    git -C "$s" checkout -q "$ESP32_QEMU_COMMIT"
+    uv venv -q "$H/cache/buildvenv" 2>/dev/null || true
+    uv pip install -q -p "$H/cache/buildvenv" ninja meson
+    (cd "$s" && PATH="$H/cache/buildvenv/bin:$PATH" ./configure --target-list=xtensa-softmmu \
+       --disable-werror --enable-gcrypt --enable-slirp --disable-docs --disable-gtk --disable-sdl \
+       --disable-opengl --disable-vnc --disable-alsa --disable-pa --disable-pipewire --disable-jack \
+       --disable-oss --disable-sndio >"$s/ac-configure.log" 2>&1 \
+     && PATH="$H/cache/buildvenv/bin:$PATH" capped "$CAP_ESP32" make -j2 >"$s/ac-build.log" 2>&1) \
+      || { log "QEMU build failed; see $s/ac-*.log"; return 1; }
+    (cd "$s/build" && rm -f qemu-system-xtensa \
+     && PATH="$H/cache/buildvenv/bin:$PATH" ninja -d keeprsp qemu-system-xtensa >/dev/null)
+  fi
+  (cd "$s/build" && cc -O2 -c -fPIE -o ac-host.o "$repo/backends/esp32/host.c" \
    && sed -e 's#qemu-system-xtensa.p/system_main.c.o#ac-host.o#' \
           -e 's#-o qemu-system-xtensa #-o esp32-host #' qemu-system-xtensa.rsp > ac-host.rsp \
-   && cc -m64 @ac-host.rsp && strip esp32-host)
+   && cc -m64 @ac-host.rsp -lpthread && strip esp32-host) || { log "esp32-host link failed"; return 1; }
   mkdir -p "$d/pc-bios"
   cp "$s/build/esp32-host" "$d/" && cp "$s"/pc-bios/esp32-v3-rom*.bin "$d/pc-bios/"
   echo "$v" > "$d/VERSION"
-  log "esp32-host built (commit ${v:0:7})"
-}
-
-firmware() {  # stock firmware images the emulated boards boot (MicroPython for the Pico)
-  local d="$H/firmware" v="micropython-$MICROPYTHON_PICO_VERSION-pico+esp32"
-  if installed "$d" "$v"; then log "MicroPython $MICROPYTHON_PICO_VERSION (Pico, ESP32) present"; return; fi
-  mkdir -p "$d"
-  fetch "$MICROPYTHON_PICO_URL" "$MICROPYTHON_PICO_SHA256" "$d/micropython-rpi-pico-$MICROPYTHON_PICO_VERSION.uf2"
-  fetch "$MICROPYTHON_ESP32_URL" "$MICROPYTHON_ESP32_SHA256" "$d/micropython-esp32-$MICROPYTHON_PICO_VERSION.bin"
-  echo "$v" > "$d/VERSION"
-  log "MicroPython $MICROPYTHON_PICO_VERSION for the Pico and the ESP32 installed"
+  log "esp32-host built (QEMU ${ESP32_QEMU_COMMIT:0:7}, host $hosth)"
 }
 
 status() {
