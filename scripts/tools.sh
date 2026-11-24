@@ -92,7 +92,8 @@ fetch() {  # fetch URL SHA256 OUT, with progress, speed and ETA
   local url=$1 sum=$2 out=$3 total
   if [ -f "$out" ] && echo "$sum  $out" | sha256sum -c --quiet 2>/dev/null; then return 0; fi
   total=$(curl -fsSIL "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{n=$2} END{print n+0}')
-  log "downloading $(basename "$out") ($((total / 1048576)) MB)"
+  if [ "$total" -ge 1048576 ]; then log "downloading $(basename "$out") ($((total / 1048576)) MB)"
+  else log "downloading $(basename "$out") ($((total / 1024)) KB)"; fi
   rm -f "$out.part"
   curl -fsSL --retry 3 -o "$out.part" "$url" &
   progress "download" "$total" B $! stat -c %s "$out.part" \
