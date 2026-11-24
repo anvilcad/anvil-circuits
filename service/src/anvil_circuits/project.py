@@ -132,6 +132,16 @@ class Project:
                              {k: [tuple(x) for x in v] for k, v in d["nets"].items()},
                              d["components"])
 
+    def spice_netlist(self) -> str:
+        """KiCad's SPICE netlist of the schematic (uses the symbols' Sim.* fields)."""
+        def make() -> dict[str, str]:
+            with tempfile.TemporaryDirectory(prefix="ac-cir-") as d:
+                out = Path(d) / "c.cir"
+                kicad.run(["sch", "export", "netlist", "--format", "spice", "-o", str(out),
+                           str(self.schematic)])
+                return {"cir": out.read_text()}
+        return str(self._cached("spice", self.sheet_files(), make)["cir"])
+
     def sheet_svg(self, sheet: str) -> str:
         f = self.root / sheet
         def make() -> dict[str, str]:

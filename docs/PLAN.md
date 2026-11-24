@@ -85,8 +85,11 @@ which lets an agent iterate on firmware without a person watching.
   unix socket to the board runtime. Keeping it a separate process keeps the GPL on the
   emulator side of a process boundary, and keeps a QEMU crash from killing the
   runtime.
-- **ngspice** through `libngspice.so` (ctypes, our own thin binding; InSpice is the
-  fallback). The CLI run of the RC filter took 35 ms.
+- **ngspice** as a batch process (`ngspice -b -r out.raw`) under a memory cap, with
+  the binary rawfile parsed by us. *Changed in the build (2026-11-24):* the plan first
+  said libngspice in-process; out of process a crash or a runaway transient cannot take
+  circuitsd down and the cap is kernel-enforced. Cost: no streaming progress (a run
+  replies at start and pushes `spice.done`, like anvil's `study.solve`).
 
 Why two languages: KiCad's Python API is Python-only, and the open MCU cores
 (avr8js, rp2040js) and the part visuals (wokwi-elements) are TypeScript. Each

@@ -20,7 +20,7 @@ from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
 
-from . import __version__, kicad
+from . import __version__, kicad, spice
 from .kicad_pcb import read_board
 from .project import Project, ProjectError
 
@@ -50,7 +50,11 @@ class Service:
             "inspect": self.inspect,
             "check.erc": self.check_erc,
             "check.drc": self.check_drc,
+            "spice.run": self.spice_run,
+            "spice.result": self.spice_result,
         }
+        self.runs: dict[str, dict[str, Any]] = {}
+        self._run_seq = 0
 
     # -- plumbing ----------------------------------------------------------
     def need_project(self) -> Project:
@@ -84,6 +88,8 @@ class Service:
             return _error(rid, -32000, str(e), "validation")
         except kicad.KiCadError as e:
             return _error(rid, -32000, str(e), "kicad")
+        except spice.SpiceError as e:
+            return _error(rid, -32000, str(e), "solver")
         except TypeError as e:  # wrong/missing params
             return _error(rid, -32602, str(e), "validation")
         except Exception as e:
@@ -176,11 +182,73 @@ class Service:
         return {"kind": kind, "violations": _flatten_violations(report),
                 "kicad_version": report.get("kicad_version")}
 
+    async def spice_run(self, analysis: dict[str, Any], window_s: list[float] | None = None,
+                        netlist: str | None = None) -> dict[str, Any]:
+        """Start a simulation of the open project's schematic (or of a given netlist).
+
+        Replies at once with a run id; `spice.done {run_id, status}` follows and
+        `spice.result {run_id}` returns vectors (KiCad net names) and power.
+        """
+        line = analysis_line(analysis)
+        self._run_seq += 1
+        rid = f"spice-{self._run_seq:04d}"
+        p = None if netlist is not None else self.need_project()
+        self.runs[rid] = {"status": "running", "analysis": analysis}
+
+        async def work() -> None:
+            try:
+                text = netlist if netlist is not None else await asyncio.to_thread(p.spice_netlist)
+                prep = spice.prepare(text, [line])
+                plots, log = await asyncio.to_thread(spice.run, prep, 600,
+                                                     p.root if p else None)
+                last = plots[-1]
+                res: dict[str, Any] = {"status": "ok", "analysis": analysis, "plot": last.name,
+                                       "vectors": spice.vectors_for_kicad(last, prep)}
+                if not last.complex:
+                    w = window_s or [None, None]
+                    res["power"] = spice.summarise(last, prep, w[0], w[1])
+                    if not res["power"]["balance"]["ok"]:
+                        res["status"] = "failed_checks"
+                self.runs[rid] = res
+            except Exception as e:  # reported through the result, never lost
+                self.runs[rid] = {"status": "error", "analysis": analysis,
+                                  "error": {"kind": "solver" if isinstance(e, spice.SpiceError)
+                                            else "kicad" if isinstance(e, kicad.KiCadError)
+                                            else "internal", "message": str(e)}}
+            await self.notify("spice.done", {"run_id": rid, "status": self.runs[rid]["status"]})
+
+        asyncio.create_task(work())
+        return {"run_id": rid, "started": True}
+
+    async def spice_result(self, run_id: str) -> dict[str, Any]:
+        if run_id not in self.runs:
+            raise RpcError("validation", f"no run {run_id!r}")
+        return {"run_id": run_id, **self.runs[run_id]}
+
     async def check_erc(self) -> dict[str, Any]:
         return await self._check("erc")
 
     async def check_drc(self) -> dict[str, Any]:
         return await self._check("drc")
+
+
+_ANALYSIS = {
+    "op": lambda a: ".op",
+    "tran": lambda a: f".tran {a['step']} {a['stop']}" + (f" {a['start']}" if 'start' in a else ""),
+    "ac": lambda a: f".ac {a.get('sweep', 'dec')} {a.get('points', 20)} {a['fstart']} {a['fstop']}",
+    "dc": lambda a: f".dc {a['source']} {a['start']} {a['stop']} {a['step']}",
+}
+
+
+def analysis_line(a: dict[str, Any]) -> str:
+    """{"kind": "tran", "step": "1u", "stop": "10m"} -> ".tran 1u 10m"."""
+    kind = a.get("kind")
+    if kind not in _ANALYSIS:
+        raise RpcError("validation", f"analysis kind must be one of {sorted(_ANALYSIS)}")
+    try:
+        return _ANALYSIS[kind](a)
+    except KeyError as e:
+        raise RpcError("validation", f"{kind} analysis needs {e}") from None
 
 
 def _flatten_violations(report: dict[str, Any]) -> list[dict[str, Any]]:
