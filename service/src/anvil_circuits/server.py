@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
 
 import os
 
@@ -216,6 +217,8 @@ class Service:
                 reply = await self.handle(ws, raw if isinstance(raw, str) else raw.decode())
                 if reply is not None:
                     await ws.send(reply)
+        except ConnectionClosed:
+            pass  # a client that drops its socket without a close frame is normal, not an error
         finally:
             self.sessions.pop(ws, None)
             if sess.sim is not None:  # a client that goes away takes its simulation with it
