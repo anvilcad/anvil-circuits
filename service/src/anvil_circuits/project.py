@@ -172,7 +172,7 @@ class Project:
         if f not in self.sheet_files():
             raise ProjectError(f"{sheet} is not a sheet of {self.name}")
         pin_nets = self.netlist().pin_nets if nets else None
-        return read_sheet(f, pin_nets).hitmap()
+        return read_sheet(f, pin_nets, self.name).hitmap()
 
     def board_hitmap(self) -> dict[str, Any]:
         if not self.board.exists():
@@ -197,7 +197,7 @@ class Project:
             first = key not in self._mtimes
             self._mtimes[key] = m
             try:
-                refs = ({x["id"] for x in read_sheet(f).symbols} if f.suffix == ".kicad_sch"
+                refs = ({x["id"] for x in read_sheet(f, project=self.name).symbols} if f.suffix == ".kicad_sch"
                         else {x["id"] for x in read_board(f).footprints})
             except Exception as exc:  # a half-written save; the next poll retries
                 self._mtimes.pop(key, None)

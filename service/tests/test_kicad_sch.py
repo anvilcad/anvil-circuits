@@ -11,6 +11,7 @@ from anvil_circuits.kicad_sch import connectivity, place, read_sheet, _k
     (180, None, (9.0, 22.0)),
     (0, "x", (11.0, 22.0)),
     (0, "y", (9.0, 18.0)),
+    (90, "x", (8.0, 21.0)),      # rotate, then mirror: the order KiCad uses
 ])
 def test_place(angle: float, mirror: str | None, expect: tuple[float, float]) -> None:
     got = place((1.0, 2.0), (10.0, 20.0, angle), mirror)
