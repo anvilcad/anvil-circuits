@@ -18,7 +18,7 @@ cd build
 # QEMU objects are -fPIE; a shared libqemu would need a separate -fPIC build.
 mv qemu-system-xtensa qemu-system-xtensa.bin
 ninja -d keeprsp qemu-system-xtensa
-cc -O2 -c -fPIE -o host.o /path/to/esp32_host.c
+cc -O2 -c -fPIE -o host.o backends/esp32/host.c
 sed -e 's#qemu-system-xtensa.p/system_main.c.o#host.o#' \
     -e 's#-o qemu-system-xtensa #-o esp32-host #' qemu-system-xtensa.rsp > host.rsp
 cc -m64 @host.rsp

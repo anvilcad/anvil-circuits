@@ -1,0 +1,31 @@
+schema: 1
+name: anvil-circuits
+description: Electronics service for anvil - KiCad views, circuit simulation and MCU emulation over JSON-RPC.
+homepage: https://github.com/BogdanStamenovic/anvil-circuits
+tags: [electronics, kicad, ngspice, emulation, python]
+install:
+  platforms: [linux]
+  setup:
+    linux:
+      - uv sync --project service --frozen
+      # KiCad (extracted AppImage, checksum-verified), ngspice (built from
+      # source), arduino-cli + AVR core; the ESP32 emulator build is asked
+      # for on a TTY and skipped under --yes. All under $ANVIL_CIRCUITS_HOME.
+      - scripts/tools.sh install
+      - scripts/unit.sh install
+  update:
+    linux:
+      - uv sync --project service --frozen
+      # Reinstalls only components whose pinned version changed. User
+      # projects live outside $ANVIL_CIRCUITS_HOME and are never touched.
+      - scripts/tools.sh update
+      - scripts/unit.sh install
+  remove:
+    linux:
+      - scripts/unit.sh remove
+      - rm -rf service/.venv
+      # Asks before deleting the tool directory on a TTY; keeps it otherwise.
+      - scripts/tools.sh remove
+commands:
+  anvil-circuits:
+    linux: service/.venv/bin/anvil-circuits

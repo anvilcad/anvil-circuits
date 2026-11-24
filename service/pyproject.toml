@@ -1,0 +1,39 @@
+[project]
+name = "anvil-circuits"
+version = "0.1.0"
+description = "Electronics service for anvil: KiCad views, circuit simulation and MCU emulation over JSON-RPC"
+readme = "README.md"
+authors = [{ name = "Bogdan Stamenovic" }]
+license = { text = "MIT" }
+requires-python = ">=3.14"
+dependencies = [
+    "websockets>=15",
+]
+
+[project.scripts]
+anvil-circuits = "anvil_circuits.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/anvil_circuits"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+python_version = "3.14"
+warn_unused_ignores = true
+warn_redundant_casts = true

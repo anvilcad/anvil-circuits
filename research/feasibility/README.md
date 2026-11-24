@@ -1,9 +1,9 @@
 # Feasibility probes (Phase 1, 2026-11-24)
 
-The scripts behind the numbers in `docs/PLAN.md` section 6. They assume the
-user-space toolchain under `/mnt/anvil/ac-tools` (see `env.sh`). That layout is
-a throwaway research install, not the shipping one; the shipping install is the
-ownbox manifest described in the plan.
+The scripts behind the numbers in `docs/PLAN.md` section 6. `env.sh` points at
+the trimmed tool home (`$ANVIL_CIRCUITS_HOME`); the full research install was
+deleted after Phase 1, so the Renode and Espressif-QEMU probes need a reinstall. The
+shipping install is the ownbox manifest.
 
 | Probe | Run |
 |---|---|

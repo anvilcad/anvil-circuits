@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# External tools for anvil-circuits: install | update | remove | status.
+#
+# Everything goes under $ANVIL_CIRCUITS_HOME (default
+# $XDG_DATA_HOME/anvil-circuits). Nothing here is a system package, and user
+# projects never live under that directory, so update and remove cannot touch
+# them. Each component records the version it installed in <dir>/VERSION and
+# is skipped when that matches scripts/tools.lock, so rerunning is cheap and
+# an `ownbox rollback` (which reruns an older revision's update) just
+# reinstalls the older pinned version beside nothing it could corrupt.
+#
+# Heavy steps run under a systemd user scope with a memory cap: the box
+# these run on is shared, and an AppImage extraction or a QEMU build can
+# otherwise take a large share of RAM.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(dirname "$here")"
+# shellcheck source=tools.lock
+source <(grep -E '^[A-Z0-9_]+=' "$here/tools.lock" | sed 's/[[:space:]]*#.*$//')
+H="${ANVIL_CIRCUITS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/anvil-circuits}"
+mkdir -p "$H/cache"
+log() { printf 'anvil-circuits tools: %s\n' "$*" >&2; }
+tty_yes() {  # tty_yes "question" default(y|n) -> 0 for yes. No TTY: the default.
+  local q=$1 def=$2 a
+  if [ -t 0 ]; then
+    printf '%s [%s] ' "$q" "$([ "$def" = y ] && echo Y/n || echo y/N)" >&2; read -r a || a=
+    a=${a:-$def}; [[ $a == [yY]* ]]
+  else
+    [ "$def" = y ]
+  fi
+}
+capped() {  # capped MEM cmd... ; runs uncapped if there is no systemd user manager
+  local mem=$1 state; shift
+  state=$(systemctl --user is-system-running 2>/dev/null || true)
+  if command -v systemd-run >/dev/null && [[ $state == running || $state == degraded ]]; then
+    systemd-run --user --scope --quiet --collect -p "MemoryMax=$mem" -p MemorySwapMax=0 -- "$@"
+  else
+    log "no systemd user manager: running without a memory cap"; "$@"
+  fi
+}
+fetch() {  # fetch URL SHA256 OUT
+  local url=$1 sum=$2 out=$3
+  if [ -f "$out" ] && echo "$sum  $out" | sha256sum -c --quiet 2>/dev/null; then return 0; fi
+  log "downloading $(basename "$out")"
+  curl -fL --retry 3 -o "$out.part" "$url"
+  if [ "$sum" != "-" ]; then
+    echo "$sum  $out.part" | sha256sum -c --quiet || { rm -f "$out.part"; log "checksum mismatch: $url"; return 1; }
+  fi
+  mv "$out.part" "$out"
+}
+installed() { [ -f "$1/VERSION" ] && [ "$(cat "$1/VERSION")" = "$2" ]; }
+
+kicad() {
+  local d="$H/kicad" v="$KICAD_VERSION"
+  if installed "$d" "$v" && [ -x "$d/app/AppRun" ]; then log "KiCad $v present"; return; fi
+  mkdir -p "$d"
+  local tar="$H/cache/kicad-$v-lite.AppImage.tar" img="$H/cache/kicad-$v-lite.AppImage"
+  if ! { [ -f "$img" ] && echo "$KICAD_APPIMAGE_SHA256  $img" | sha256sum -c --quiet 2>/dev/null; }; then
+    fetch "$KICAD_URL" - "$tar"
+    tar -xf "$tar" -C "$H/cache" && mv "$H/cache/kicad-$v-x86_64-lite.AppImage" "$img" && rm -f "$tar"
+  fi
+  echo "$KICAD_APPIMAGE_SHA256  $img" | sha256sum -c --quiet \
+    || { log "KiCad AppImage checksum mismatch; refusing to extract"; return 1; }
+  chmod +x "$img"
+  # Extracted, not run as an AppImage: each AppImage call mounts its image
+  # with dwarfs, and that process alone held 1.03 GB RSS per kicad-cli call
+  # (measured 2026-11-24). Extracted it is 1.7 GB of disk and no FUSE.
+  rm -rf "$d/app.new" "$d/squashfs-root"
+  (cd "$d" && capped 1500M "$img" --appimage-extract >/dev/null)
+  mv "$d/squashfs-root" "$d/app.new"
+  rm -rf "$d/app.old"; [ -d "$d/app" ] && mv "$d/app" "$d/app.old"
+  mv "$d/app.new" "$d/app" && rm -rf "$d/app.old" "$img" "$d/KiCad.AppImage"
+  echo "$v" > "$d/VERSION"
+  log "KiCad $v installed: $("$d/app/AppRun" kicad-cli version 2>/dev/null | tail -1)"
+}
+
+ngspice() {
+  local d="$H/ngspice" v="$NGSPICE_VERSION"
+  if installed "$d" "$v" && ls "$d"/lib/libngspice.so* >/dev/null 2>&1; then log "ngspice $v present"; return; fi
+  local src="$H/cache/ngspice-$v.tar.gz" b="$H/cache/ngspice-$v-build"
+  fetch "$NGSPICE_URL" "$NGSPICE_SHA256" "$src"
+  rm -rf "$b" && mkdir -p "$b" && tar -xzf "$src" -C "$b" --strip-components=1
+  (cd "$b" && ./configure --prefix="$d.new" --with-ngshared --enable-xspice --enable-cider \
+      --enable-openmp --disable-debug --without-x >"$b/configure.log" 2>&1 \
+   && capped 1G make -j2 >"$b/build.log" 2>&1 && make install >>"$b/build.log" 2>&1) \
+    || { log "ngspice build failed; see $b/*.log"; return 1; }
+  rm -rf "$d.old"; [ -d "$d" ] && mv "$d" "$d.old"
+  mv "$d.new" "$d" && rm -rf "$d.old" "$b"
+  echo "$v" > "$d/VERSION"
+  log "ngspice $v installed"
+}
+
+arduino() {
+  local d="$H/arduino" v="$ARDUINO_CLI_VERSION+$ARDUINO_AVR_CORE"
+  if installed "$d" "$v" && [ -x "$d/bin/arduino-cli" ]; then log "arduino-cli $v present"; return; fi
+  mkdir -p "$d/bin"
+  fetch "$ARDUINO_CLI_URL" "$ARDUINO_CLI_SHA256" "$H/cache/arduino-cli-$ARDUINO_CLI_VERSION.tgz"
+  tar -xzf "$H/cache/arduino-cli-$ARDUINO_CLI_VERSION.tgz" -C "$d/bin" arduino-cli
+  export ARDUINO_DIRECTORIES_DATA="$d/data" ARDUINO_DIRECTORIES_DOWNLOADS="$H/cache/arduino" \
+         ARDUINO_DIRECTORIES_USER="$d/user"
+  "$d/bin/arduino-cli" core update-index >/dev/null
+  "$d/bin/arduino-cli" core install "$ARDUINO_AVR_CORE" >/dev/null
+  echo "$v" > "$d/VERSION"
+  log "arduino-cli $ARDUINO_CLI_VERSION with $ARDUINO_AVR_CORE installed"
+}
+
+esp32() {
+  local d="$H/esp32" v="$ESP32_QEMU_COMMIT"
+  if installed "$d" "$v" && [ -x "$d/esp32-host" ]; then log "esp32-host present"; return; fi
+  if ! tty_yes "Build the ESP32 emulator (QEMU fork, ~15 min, ~750 MB RAM, needs gcc, glib2, pixman, libgcrypt, libslirp)?" n; then
+    log "skipped ESP32 emulator build (rerun 'scripts/tools.sh install esp32' to add it)"; return
+  fi
+  local s="$H/cache/qemu-lcgamboa"
+  [ -d "$s/.git" ] || git clone -q -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"
+  git -C "$s" fetch -q origin "$ESP32_QEMU_COMMIT" 2>/dev/null || true
+  git -C "$s" checkout -q "$ESP32_QEMU_COMMIT"
+  uv venv -q "$H/cache/buildvenv" 2>/dev/null || true
+  uv pip install -q -p "$H/cache/buildvenv" ninja meson
+  (cd "$s" && PATH="$H/cache/buildvenv/bin:$PATH" ./configure --target-list=xtensa-softmmu \
+     --disable-werror --enable-gcrypt --enable-slirp --disable-docs --disable-gtk --disable-sdl \
+     --disable-opengl --disable-vnc --disable-alsa --disable-pa --disable-pipewire --disable-jack \
+     --disable-oss --disable-sndio >"$s/ac-configure.log" 2>&1 \
+   && PATH="$H/cache/buildvenv/bin:$PATH" capped 2G make -j2 >"$s/ac-build.log" 2>&1)
+  (cd "$s/build" && rm -f qemu-system-xtensa \
+   && PATH="$H/cache/buildvenv/bin:$PATH" ninja -d keeprsp qemu-system-xtensa >/dev/null \
+   && cc -O2 -c -fPIE -o ac-host.o "$repo/backends/esp32/host.c" \
+   && sed -e 's#qemu-system-xtensa.p/system_main.c.o#ac-host.o#' \
+          -e 's#-o qemu-system-xtensa #-o esp32-host #' qemu-system-xtensa.rsp > ac-host.rsp \
+   && cc -m64 @ac-host.rsp && strip esp32-host)
+  mkdir -p "$d/pc-bios"
+  cp "$s/build/esp32-host" "$d/" && cp "$s"/pc-bios/esp32-v3-rom*.bin "$d/pc-bios/"
+  echo "$v" > "$d/VERSION"
+  log "esp32-host built (commit ${v:0:7})"
+}
+
+status() {
+  for c in kicad ngspice arduino esp32; do
+    printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
+  done
+  printf 'home     %s\n' "$H"
+}
+
+remove() {
+  if [ -d "$H" ] && tty_yes "Delete the tool directory $H (KiCad, ngspice, toolchains, caches; no user projects)?" n; then
+    rm -rf -- "$H"; log "deleted $H"
+  else
+    log "kept $H"
+  fi
+}
+
+cmd=${1:-status}; shift || true
+case $cmd in
+  install|update)
+    if [ $# -gt 0 ]; then for c in "$@"; do "$c"; done
+    else kicad; ngspice; arduino; esp32; fi ;;
+  status) status ;;
+  remove) remove ;;
+  *) echo "usage: $0 install|update [component...] | status | remove" >&2; exit 2 ;;
+esac
