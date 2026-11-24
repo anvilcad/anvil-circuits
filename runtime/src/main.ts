@@ -33,8 +33,8 @@ function tick() {
   const simStart = sim.tSim;
   const target = simStart + (speed * TICK_MS) / 1000;
   try {
-    // run in 1 ms slices so the wall-clock budget is checked often
-    while (sim.tSim < target && performance.now() - t0 < BUDGET_MS) {
+    // async boards (ESP32/QEMU) advance on their own; only frames are emitted
+    while (!sim.async && sim.tSim < target && performance.now() - t0 < BUDGET_MS) {
       sim.runFor(Math.min(0.001, target - sim.tSim));
     }
   } catch (e) {
@@ -42,7 +42,7 @@ function tick() {
     emit('frame', { ...sim.frame('crashed', pins), reason: String(e) });
     return;
   }
-  const wall = (performance.now() - t0) / 1000;
+  const wall = sim.async ? TICK_MS / 1000 : (performance.now() - t0) / 1000;
   const f = sim.frame('running', pins);
   emit('frame', { ...f, realtime_factor: Math.round(((sim.tSim - simStart) / Math.max(wall, TICK_MS / 1000)) * 100) / 100 });
 }
@@ -56,8 +56,10 @@ function setRunning(on: boolean) {
 function handle(cmd: Record<string, any>) {
   switch (cmd.op) {
     case 'load':
-      // AVR: hex (Intel HEX text). RP2040: uf2_b64 plus an optional MicroPython script.
-      loaded = { wiring: cmd.wiring, image: cmd.hex ?? Buffer.from(cmd.uf2_b64, 'base64'),
+      sim?.stop();
+      // AVR: hex (Intel HEX text). RP2040: uf2_b64, ESP32: bin_b64; both with an optional
+      // MicroPython script.
+      loaded = { wiring: cmd.wiring, image: cmd.hex ?? Buffer.from(cmd.uf2_b64 ?? cmd.bin_b64, 'base64'),
                  script: cmd.script ?? null };
       sim = new Simulation(loaded.wiring, loaded.image, loaded.script);
       setRunning(false);
@@ -74,6 +76,7 @@ function handle(cmd: Record<string, any>) {
       break;
     case 'reset':
       if (!loaded) throw new Error('nothing loaded');
+      sim?.stop();
       sim = new Simulation(loaded.wiring, loaded.image, loaded.script);
       if (!running) emit('frame', sim.frame('paused', pins));
       break;
@@ -93,6 +96,7 @@ function handle(cmd: Record<string, any>) {
       break;
     case 'quit':
       setRunning(false);
+      sim?.stop();
       emit('exited');
       process.exit(0);
     default:

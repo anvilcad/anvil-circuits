@@ -1,15 +1,33 @@
-/* Feasibility host for lcgamboa's ESP32 QEMU (libqemu-xtensa.so).
+/* esp32-host: lcgamboa's ESP32 QEMU with our board-runtime protocol.
+ *
  * Linked into the QEMU executable in place of system/main.c (QEMU objects are
  * built -fPIE, not -fPIC, so a shared libqemu needs a separate -fPIC build).
- * Registers the picsimlab callbacks, maps board pins 1..40 to GPIO 0..39,
- * and logs every pin write with host time. A real esp32-host forwards these
- * events over a socket to the board runtime instead of printing them. */
+ * GPL-2.0, like the QEMU it links; the MIT runtime talks to it only over pipes.
+ *
+ * Channels (the parent opens fds 3 and 4 before exec):
+ *   stdio  UART0, via QEMU's own -serial stdio
+ *   fd 3   events out, one text line each, times in QEMU virtual ns:
+ *            P <gpio> <0|1> <ns>        output level changed
+ *            D <gpio> <0|1>             direction (1 = output)
+ *            W <addr> <byte> <ns>       I2C write to a registered device
+ *            S <addr> <ns> / E <addr>   I2C start / finish
+ *            T <ns>                     heartbeat every 10 ms of host time
+ *   fd 4   commands in:
+ *            S <gpio> <0|1>             drive an input pin
+ *            A <channel> <0..4095>      ADC1 channel value
+ *            I <addr>                   an I2C device exists at addr (ACKs it)
+ *            Q                          quit
+ *
+ * I2C writes are ACKed here for registered addresses rather than asking the
+ * runtime, so a transfer never waits on a pipe round trip; reads return 0xFF
+ * (v1 parts on ESP32 are write-only: SSD1306).
+ */
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <pthread.h>
+#include <string.h>
 #include <unistd.h>
-#include <time.h>
 
 typedef struct {
     void (*write_pin)(int pin, int value);
@@ -21,34 +39,91 @@ typedef struct {
     void (*rmt_event)(const uint8_t channel, const uint32_t config0, const uint32_t value);
 } callbacks_t;
 
-static short int pinmap[41];
-static struct timespec t0;
-static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-    return (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9; }
-static int last[41];
-static void write_pin(int pin, int v) {
-    if (pin > 0 && pin <= 40 && last[pin] != v) { last[pin] = v;
-        fprintf(stderr, "PIN gpio%d=%d host_t=%.3f\n", pinmap[pin], v, now()); }
+void qemu_picsimlab_register_callbacks(void *arg);
+void qemu_picsimlab_set_pin(int pin, int value);
+void qemu_picsimlab_set_apin(int chn, int value);
+void qemu_init(int argc, char **argv);
+int qemu_main_loop(void);
+int64_t qemu_clock_get_ns(int type); /* QEMU_CLOCK_VIRTUAL = 1 */
+
+#define NPINS 40
+static short int pinmap[NPINS + 1];
+static FILE *ev;
+static pthread_mutex_t ev_lock = PTHREAD_MUTEX_INITIALIZER;
+static int last[NPINS + 1];
+static volatile uint8_t known[128];
+
+static int64_t vt(void) { return qemu_clock_get_ns(1); }
+
+static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#include <stdarg.h>
+static void emit(const char *fmt, ...) {
+    va_list ap;
+    pthread_mutex_lock(&ev_lock);
+    va_start(ap, fmt);
+    vfprintf(ev, fmt, ap);
+    va_end(ap);
+    fflush(ev);
+    pthread_mutex_unlock(&ev_lock);
 }
-static void dir_pin(int pin, int v) { }
-static int i2c_event(const uint8_t id, const uint8_t addr, const uint16_t ev) { return 0; }
-static uint8_t spi_event(const uint8_t id, const uint16_t ev) { return 0; }
+
+/* board pin index i (1-based) is GPIO i-1 */
+static void write_pin(int pin, int v) {
+    if (pin > 0 && pin <= NPINS && last[pin] != v) {
+        last[pin] = v;
+        emit("P %d %d %lld\n", pin - 1, v, (long long)vt());
+    }
+}
+static void dir_pin(int pin, int v) {
+    if (pin > 0 && pin <= NPINS) emit("D %d %d\n", pin - 1, v);
+}
+static int i2c_event(const uint8_t id, const uint8_t addr, const uint16_t e) {
+    uint8_t a = addr & 0x7f;
+    switch (e & 0xff) {
+    case 0: /* START_RECV */
+    case 1: /* START_SEND */
+        if (!known[a]) return 1; /* NACK: nothing at this address */
+        emit("S %d %lld\n", a, (long long)vt());
+        return 0;
+    case 3: emit("E %d\n", a); return 0;           /* FINISH */
+    case 5: emit("W %d %d %lld\n", a, e >> 8, (long long)vt()); return 0; /* write */
+    case 6: return 0xff;                            /* read */
+    default: return 0;
+    }
+}
+static uint8_t spi_event(const uint8_t id, const uint16_t e) { return 0; }
 static void uart_tx(const uint8_t id, const uint8_t v) { }
 static void rmt_event(const uint8_t c, const uint32_t a, const uint32_t b) { }
 
-static void *killer(void *arg) { sleep(*(int *)arg); fprintf(stderr, "HOST timeout, exiting\n"); _exit(0); }
+static void *commands(void *arg) {
+    FILE *in = fdopen(4, "r");
+    char line[128];
+    if (!in) return NULL;
+    while (fgets(line, sizeof line, in)) {
+        int a, b;
+        if (sscanf(line, "S %d %d", &a, &b) == 2 && a >= 0 && a < NPINS) qemu_picsimlab_set_pin(a + 1, b);
+        else if (sscanf(line, "A %d %d", &a, &b) == 2) qemu_picsimlab_set_apin(a, b);
+        else if (sscanf(line, "I %d", &a) == 1 && a >= 0 && a < 128) known[a] = 1;
+        else if (line[0] == 'Q') _exit(0);
+    }
+    _exit(0); /* parent closed the pipe: it is gone, so are we */
+}
 
-void qemu_picsimlab_register_callbacks(void *arg);
-void qemu_init(int argc, char **argv);
-int qemu_main_loop(void);
+static void *heartbeat(void *arg) {
+    for (;;) { usleep(10000); emit("T %lld\n", (long long)vt()); }
+    return NULL;
+}
 
 int main(int argc, char **argv) {
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    pinmap[0] = 40; for (int i = 1; i <= 40; i++) pinmap[i] = i - 1;
+    ev = fdopen(3, "w");
+    if (!ev) { fprintf(stderr, "esp32-host: fd 3 (events) not open\n"); return 2; }
+    pinmap[0] = NPINS;
+    for (int i = 1; i <= NPINS; i++) { pinmap[i] = i - 1; last[i] = -1; }
     static callbacks_t cb = { write_pin, dir_pin, i2c_event, spi_event, uart_tx, pinmap, rmt_event };
     qemu_picsimlab_register_callbacks(&cb);
-    static int secs; secs = atoi(argv[1]);
-    pthread_t th; pthread_create(&th, NULL, killer, &secs);
-    qemu_init(argc - 1, argv + 1);   /* argv[1] (timeout) stands in for argv[0] */
+    qemu_init(argc, argv);
+    pthread_t t1, t2;
+    pthread_create(&t1, NULL, commands, NULL);
+    pthread_create(&t2, NULL, heartbeat, NULL);
     return qemu_main_loop();
 }

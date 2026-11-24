@@ -12,6 +12,8 @@
 import type { Board } from './boards/board.ts';
 import { Uno } from './boards/uno.ts';
 import { Pico } from './boards/pico.ts';
+import { Esp32 } from './boards/esp32.ts';
+import { homedir } from 'node:os';
 import { SSD1306 } from './ssd1306.ts';
 import { buildNets, Nets, type Wiring, type Part } from './wiring.ts';
 
@@ -29,10 +31,16 @@ export type Frame = {
   pins?: Record<string, number>;
 };
 
-export const BOARDS: Record<string, { image: 'hex' | 'uf2' }> = {
+export const BOARDS: Record<string, { image: 'hex' | 'uf2' | 'bin' }> = {
   'wokwi-arduino-uno': { image: 'hex' },
   'wokwi-pi-pico': { image: 'uf2' },
+  'wokwi-esp32-devkit': { image: 'bin' },
 };
+
+function acHome() {
+  return process.env.ANVIL_CIRCUITS_HOME
+    ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/anvil-circuits`;
+}
 
 export function makeBoard(type: string, image: string | Uint8Array): Board {
   if (type === 'wokwi-arduino-uno') {
@@ -40,6 +48,12 @@ export function makeBoard(type: string, image: string | Uint8Array): Board {
   }
   if (type === 'wokwi-pi-pico') {
     return new Pico(typeof image === 'string' ? Buffer.from(image, 'base64') : image);
+  }
+  if (type === 'wokwi-esp32-devkit') {
+    const h = acHome();
+    return new Esp32({ host: `${h}/esp32/esp32-host`, rom: `${h}/esp32/pc-bios`,
+      flashApp: typeof image === 'string' ? Buffer.from(image, 'base64') : image,
+      emuMemory: process.env.ANVIL_CIRCUITS_EMU_MEM ?? '1G' });
   }
   throw new Error(`no emulator for ${type}; v1 boards: ${Object.keys(BOARDS).join(', ')}`);
 }
@@ -136,6 +150,8 @@ export class Simulation {
         if (m === 'high' || m === 'low' || m === undefined) continue;
         const n = this.netOf(mcu, pin);
         const v = volts.get(n);
+        // async boards model their own pull resistors: leave floating pins alone
+        if (v === undefined && b.async && !pull.has(n)) continue;
         const level = v !== undefined ? v > b.vcc / 2 : pull.get(n) ?? false;
         b.input(pin, level, v ?? (level ? b.vcc : 0));
       }
@@ -192,6 +208,10 @@ export class Simulation {
   get tSim() { return this.board.tSim; }
 
   runFor(seconds: number) { this.board.runFor(seconds); }
+
+  get async() { return Boolean(this.board.async); }
+
+  stop() { this.board.stop?.(); }
 
   frame(state: Frame['state'] = 'running', pins = false): Frame {
     const now = this.board.tSim;

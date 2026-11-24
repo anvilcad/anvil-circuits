@@ -6,6 +6,9 @@ export type PinMode = 'high' | 'low' | 'input' | 'pullup' | 'pulldown';
 export type I2CDevice = { addr: number; start(): void; write(b: number): void; read?(): number };
 
 export interface Board {
+  // async boards (ESP32 in QEMU) run on their own clock and cannot be stepped
+  readonly async?: boolean;
+  stop?(): void;
   readonly vcc: number;                       // logic level (5 for Uno, 3.3 for Pico)
   readonly rails: Record<string, number>;     // pin name -> fixed volts (power pins)
   readonly pins: string[];                    // GPIO pin names
