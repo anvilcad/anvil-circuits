@@ -11,6 +11,7 @@
  *            D <gpio> <0|1>             direction (1 = output)
  *            W <addr> <byte> <ns>       I2C write to a registered device
  *            S <addr> <ns> / E <addr>   I2C start / finish
+ *            U <gpio> <up> <down>       pull-up / pull-down enable changed
  *            T <ns>                     heartbeat every 10 ms of host time
  *   fd 4   commands in:
  *            S <gpio> <0|1>             drive an input pin
@@ -42,6 +43,7 @@ typedef struct {
 void qemu_picsimlab_register_callbacks(void *arg);
 void qemu_picsimlab_set_pin(int pin, int value);
 void qemu_picsimlab_set_apin(int chn, int value);
+uint32_t *qemu_picsimlab_get_internals(int cfg); /* 3 = IO_MUX registers, by GPIO */
 void qemu_init(int argc, char **argv);
 int qemu_main_loop(void);
 int64_t qemu_clock_get_ns(int type); /* QEMU_CLOCK_VIRTUAL = 1 */
@@ -109,8 +111,23 @@ static void *commands(void *arg) {
     _exit(0); /* parent closed the pipe: it is gone, so are we */
 }
 
+/* The fork does not apply IO_MUX pull resistors to pin levels, so we report
+ * them and the runtime models the pull (found 2026-11-24: a PULL_UP input on
+ * an open button read 0). IO_MUX bits per the ESP32 TRM: FUN_WPU = 8, FUN_WPD = 7. */
 static void *heartbeat(void *arg) {
-    for (;;) { usleep(10000); emit("T %lld\n", (long long)vt()); }
+    int pull[NPINS];
+    for (int i = 0; i < NPINS; i++) pull[i] = -1;
+    for (;;) {
+        usleep(10000);
+        uint32_t *mux = qemu_picsimlab_get_internals(3);
+        if (mux) {
+            for (int g = 0; g < NPINS; g++) {
+                int p = ((mux[g] >> 8) & 1) | (((mux[g] >> 7) & 1) << 1);
+                if (p != pull[g]) { pull[g] = p; emit("U %d %d %d\n", g, p & 1, p >> 1); }
+            }
+        }
+        emit("T %lld\n", (long long)vt());
+    }
     return NULL;
 }
 

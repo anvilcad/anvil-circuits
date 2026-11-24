@@ -142,3 +142,47 @@ def test_pico_micropython_run(fixture_project, tmp_path) -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_esp32_micropython_run(fixture_project, tmp_path) -> None:
+    from anvil_circuits.paths import home
+    if not (home() / "esp32" / "esp32-host").exists() or not (
+            home() / "firmware" / firmware.MICROPYTHON["wokwi-esp32-devkit"]).exists():
+        pytest.skip("ESP32 emulator not installed")
+    proj = tmp_path / "p"
+    shutil.copytree(fixture_project("pic_programmer"), proj)
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7897))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7897", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj))
+                for part in ({"id": "esp", "type": "wokwi-esp32-devkit"}, {"id": "led", "type": "wokwi-led"}):
+                    await call("wiring.op", name="esp", op="part.add", part=part)
+                await call("wiring.op", name="esp", op="wire.add", **{"from": "esp:GPIO2", "to": "led:A"})
+                await call("wiring.op", name="esp", op="wire.add", **{"from": "led:C", "to": "esp:GND.1"})
+                await call("fw.write", name="eblink", file="main.py",
+                           text=PICO_BLINK.replace("Pin(15", "Pin(2"))
+                r = await call("sim.start", firmware="eblink", wiring="esp")
+                assert r["result"]["board"] == "esp", r
+                r = await call("sim.expect", serial="t\\r\\nt\\r\\nt", timeout_s=20)
+                assert r["result"]["passed"], r
+                r = await call("sim.expect", led={"id": "led", "min": 0.3, "max": 0.7}, timeout_s=5)
+                assert r["result"]["passed"], r
+                await call("sim.stop")
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

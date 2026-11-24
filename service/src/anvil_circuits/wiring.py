@@ -25,10 +25,10 @@ from pathlib import Path
 from typing import Any
 
 PART_TYPES = {
-    "wokwi-arduino-uno", "wokwi-pi-pico", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
+    "wokwi-arduino-uno", "wokwi-pi-pico", "wokwi-esp32-devkit", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
     "wokwi-servo", "wokwi-ssd1306",
 }
-BOARDS = {"wokwi-arduino-uno", "wokwi-pi-pico"}
+BOARDS = {"wokwi-arduino-uno", "wokwi-pi-pico", "wokwi-esp32-devkit"}
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 

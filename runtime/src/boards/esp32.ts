@@ -10,6 +10,10 @@
 // the REPL on UART0, like the Pico. Pin names: GPIO0..GPIO39.
 // v1 gaps, stated: no Wi-Fi, no SPI parts, I2C reads return 0xFF (write-only
 // devices such as the SSD1306 work), LEDC PWM duty is not reported.
+// Internal pull resistors: the fork does not apply them, so esp32-host reports
+// the IO_MUX pull bits and we model them, about 10 ms after the firmware sets
+// them. On RTC-capable pins (0, 2, 4, 12-15, 25-27, 32-39) ESP-IDF sets pulls
+// through RTC_IO registers the fork does not expose, so those pins float.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -35,6 +39,7 @@ export class Esp32 implements Board {
   private proc: ChildProcess;
   private level = new Map<number, number>();
   private out = new Map<number, boolean>();
+  private pulls = new Map<number, 'up' | 'down' | null>();
   private pinCb: () => void = () => {};
   private serialCb: (t: string) => void = () => {};
   private devs = new Map<number, I2CDevice>();
@@ -67,6 +72,7 @@ export class Esp32 implements Board {
       case 'T': t(f[1]); break;
       case 'P': t(f[3]); this.level.set(Number(f[1]), Number(f[2])); this.pinCb(); break;
       case 'D': this.out.set(Number(f[1]), f[2] === '1'); this.pinCb(); break;
+      case 'U': this.pulls.set(Number(f[1]), f[2] === '1' ? 'up' : f[3] === '1' ? 'down' : null); this.pinCb(); break;
       case 'S': t(f[2]); this.devs.get(Number(f[1]))?.start(); break;
       case 'W': t(f[3]); this.devs.get(Number(f[1]))?.write(Number(f[2])); break;
     }
@@ -78,7 +84,8 @@ export class Esp32 implements Board {
     const g = Number(pin.replace('GPIO', ''));
     if (!GPIOS.includes(g)) return undefined;
     if (this.out.get(g)) return this.level.get(g) ? 'high' : 'low';
-    return 'input';
+    const p = this.pulls.get(g);
+    return p === 'up' ? 'pullup' : p === 'down' ? 'pulldown' : 'input';
   }
 
   input(pin: string, level: boolean, volts?: number) {

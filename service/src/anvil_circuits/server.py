@@ -333,7 +333,8 @@ class Service:
         if board_type in firmware.MICROPYTHON:
             import base64
             assert res is not None
-            load = {"uf2_b64": base64.b64encode(Path(res["image"]).read_bytes()).decode(),
+            key = "bin_b64" if res["image"].endswith(".bin") else "uf2_b64"
+            load = {key: base64.b64encode(Path(res["image"]).read_bytes()).decode(),
                     "script": firmware.read(p.root, name, "main.py")}
         else:
             hexf = p.root / ".anvil-circuits" / "build" / name / f"{name}.ino.hex"

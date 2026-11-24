@@ -353,6 +353,15 @@ the link record show. It is a screen for "will this regulator cook", not a verdi
   in a separate run (one-way in v1).
 - MCU power is an estimate from datasheet modes, not a measurement.
 - No Wi-Fi or Bluetooth emulation in any open emulator we found.
+- ESP32 (measured 2026-11-24 on the pinned fork): GPIO, ADC1, hardware I2C writes and
+  UART work. I2C reads return 0xFF (v1 ESP32 parts are write-only, e.g. the SSD1306),
+  LEDC PWM duty is not reported, there is no SPI part. Internal pull resistors are
+  modelled from the IO_MUX bits with about 10 ms lag; on RTC-capable pins (0, 2, 4,
+  12-15, 25-27, 32-39) ESP-IDF sets pulls through RTC_IO registers the fork does not
+  expose, so a pulled-up input there floats low. The ESP32 runs in real time in QEMU and
+  cannot be stepped or sped up like the AVR and RP2040 cores.
+- Pico: the board drawing is ours to make; wokwi-elements has no Pico (Wokwi's board
+  drawings are in wokwi-boards, which has no licence).
 - ESP32 depends on a one-person QEMU fork (lcgamboa, pinned at `fac9a46`, 2026-11-22), behind
   the MCU-backend interface so a replacement stays local. As of 2026-11-24 no other open
   emulator models ESP32 GPIO. If the fork stalls, ESP32 GPIO stalls with it.
