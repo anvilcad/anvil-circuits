@@ -63,16 +63,14 @@ def test_push_solve_temperatures(tmp_path) -> None:
                 kw = dict(source="run", duty={"9": 0.46, "13": 0.46}, supplies={"+12V": 12},
                           board_supply_net="+12V", engine=ENGINE)
                 await call("project.open", path=str(proj / "heater.kicad_pro"))
-                pl = await call("link.plan", link_id="heater", include=["Q1", "TH1"],
-                                **{k: v for k, v in kw.items() if k != "engine"})
+                pl = await call("link.plan", link_id="heater", include=["Q1", "TH1"], **kw)
                 assert {x["id"] for x in pl["parts"]} == {"heater_pcb", "heater_A1", "heater_Q1",
                                                           "heater_R5", "heater_TH1"}
                 r = await call("link.push", link_id="heater", include=["Q1", "TH1"], **kw)
                 assert "part:heater_R5" in r["update"]["added"]
                 r2 = await call("link.push", link_id="heater", include=["Q1", "TH1"], **kw)
                 assert r2["update"]["added"] == [] and r2["update"]["changed"] == []  # idempotent
-                tpl = await call("link.study_template", link_id="heater", include=["Q1", "TH1"],
-                                 **{k: v for k, v in kw.items() if k != "engine"})
+                tpl = await call("link.study_template", link_id="heater", include=["Q1", "TH1"], **kw)
             async with anvil_link.Engine(ENGINE) as e:
                 for reg in tpl["regions"]:
                     await e.call("region.set", **reg)
@@ -109,6 +107,35 @@ def test_push_solve_temperatures(tmp_path) -> None:
             assert c["R5"]["T_mean_C"] > c["TH1"]["T_mean_C"] > c["Q1"]["T_mean_C"] > 25
             assert c["TH1"]["T_mean_C"] > 30, "no heat reached the NTC through the board"
             assert t["run_stage"]["value"] > 0
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_link_calls_refuse_unknown_params_instead_of_crashing(tmp_path) -> None:
+    """link.plan {engine} crashed inside power.table (reported by anvil-ba); unknown
+    keys are now a validation error and engine is accepted by every link call."""
+    proj = tmp_path / "heater"
+    shutil.copytree(HEATER, proj, ignore=shutil.ignore_patterns(".anvil-circuits"))
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7889))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7889", max_size=2**27) as ws:
+                async def call(i: int, m: str, **p: object) -> dict:
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == i:
+                            return r
+                await call(1, "project.open", path=str(proj / "heater.kicad_pro"))
+                ok = await call(2, "link.plan", link_id="h", engine=ENGINE, source="estimate",
+                                supplies={"+12V": 12}, board_supply_net="+12V")
+                assert "result" in ok, ok
+                bad = await call(3, "link.plan", link_id="h", bogus=1, source="estimate")
+                assert bad["error"]["data"]["kind"] == "validation" and "bogus" in bad["error"]["message"]
         finally:
             srv.cancel()
 

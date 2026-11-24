@@ -612,14 +612,23 @@ class Service:
     def _engine_url(self, engine: str | None) -> str:
         return engine or os.environ.get("ANVIL_CIRCUITS_ENGINE", anvil_link.ENGINE_URL)
 
+    _POWER_ARGS = ("source", "supplies", "board_supply_net", "duty")
+
     async def _link_power(self, power_table: dict[str, Any] | None, **kw: Any) -> dict[str, Any]:
+        """Power for a link call: the given table, or power.table with only its own args.
+        Unknown keys are refused here, not forwarded (link.plan {engine} used to crash
+        inside power.table)."""
         if power_table is not None:
             return power_table
+        extra = sorted(set(kw) - set(self._POWER_ARGS))
+        if extra:
+            raise RpcError("validation", f"unknown parameter(s) {extra}; power.table takes "
+                                         f"{list(self._POWER_ARGS)}")
         return await self.power_table(**kw)
 
     async def link_plan(self, link_id: str, power_table: dict[str, Any] | None = None,
                         min_power_W: float = 0.01, include: list[str] | None = None,
-                        **power_kw: Any) -> dict[str, Any]:
+                        engine: str | None = None, **power_kw: Any) -> dict[str, Any]:
         """Dry run of link.push: the parts and parameters that would go to anvil, and why
         each other component is left out. Changes nothing."""
         p = self.need_project()
@@ -649,7 +658,7 @@ class Service:
     async def link_study_template(self, link_id: str, power_table: dict[str, Any] | None = None,
                                   min_power_W: float = 0.01, include: list[str] | None = None,
                                   h: str = "10 W/(m^2*K)", ambient: str = "298.15 K",
-                                  **power_kw: Any) -> dict[str, Any]:
+                                  engine: str | None = None, **power_kw: Any) -> dict[str, Any]:
         """A steady heat study (and the regions it needs) for the linked parts. Returned,
         not written: putting it in the anvil project is the user's or agent's proposal."""
         p = self.need_project()
@@ -666,7 +675,7 @@ class Service:
         res = await anvil_link.temperatures(link_id, study, self._engine_url(engine))
         self.session.last_temperatures = res  # type: ignore[attr-defined]
         if sensor and heater:
-            pt = await self.power_table(**power_kw)
+            pt = await self._link_power(None, **power_kw)
             res["run_stage"] = anvil_link.run_stage_coupling(res, pt, sensor, heater)
         return res
 
