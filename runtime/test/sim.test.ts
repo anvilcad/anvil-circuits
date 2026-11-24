@@ -1,0 +1,126 @@
+// Runs real Arduino firmware (compiled from test/sketches, hex in fixtures/)
+// against the wiring model and checks what a user would see.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Simulation } from '../src/sim.ts';
+import type { Wiring } from '../src/wiring.ts';
+
+const hex = (n: string) => readFileSync(new URL(`./fixtures/${n}.hex`, import.meta.url), 'utf8');
+const uno = { id: 'uno', type: 'wokwi-arduino-uno' };
+
+test('blink: LED on D13 is lit half the time and serial says on/off', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'led1', type: 'wokwi-led' }],
+    wires: [{ id: 'w1', from: 'uno:13', to: 'led1:A' }, { id: 'w2', from: 'led1:C', to: 'uno:GND.1' }],
+  };
+  const s = new Simulation(w, hex('blink'));
+  s.frame();
+  s.runFor(0.25);
+  assert.equal(s.frame().leds.led1, 1); // first 500 ms: on
+  s.runFor(0.5);
+  const f = s.frame();
+  assert.ok(Math.abs(f.leds.led1 - 0.5) < 0.01, `brightness ${f.leds.led1}`); // 250 on + 250 off
+  s.runFor(2.0);
+  const g = s.frame();
+  assert.ok(Math.abs(g.leds.led1 - 0.5) < 0.01);
+  assert.match(f.serial + g.serial, /off\r\non/);
+});
+
+test('LED with no path to ground stays dark', () => {
+  const w: Wiring = { parts: [uno, { id: 'led1', type: 'wokwi-led' }], wires: [{ id: 'w1', from: 'uno:13', to: 'led1:A' }] };
+  const s = new Simulation(w, hex('blink'));
+  s.runFor(0.25);
+  assert.equal(s.frame().leds.led1, 0);
+});
+
+test('button with pull-up: pressing lights the LED and reports down/up', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'btn', type: 'wokwi-pushbutton' }, { id: 'led', type: 'wokwi-led' }],
+    wires: [
+      { id: 'a', from: 'uno:2', to: 'btn:1.l' }, { id: 'b', from: 'btn:2.r', to: 'uno:GND.2' },
+      { id: 'c', from: 'uno:13', to: 'led:A' }, { id: 'd', from: 'led:C', to: 'uno:GND.1' },
+    ],
+  };
+  const s = new Simulation(w, hex('button'));
+  s.runFor(0.05);
+  let f = s.frame();
+  assert.equal(f.leds.led, 0);
+  assert.match(f.serial, /up/);
+  s.input('btn', 'pressed', true);
+  s.runFor(0.05);
+  f = s.frame();
+  assert.ok(f.leds.led > 0.99, `led ${f.leds.led}`);
+  assert.match(f.serial, /down/);
+  s.input('btn', 'pressed', false);
+  s.runFor(0.05);
+  assert.match(s.frame().serial, /up/);
+});
+
+test('pot: ADC follows the wiper and PWM brightness follows the ADC', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'pot', type: 'wokwi-potentiometer', attrs: { value: 0.25 } }, { id: 'led', type: 'wokwi-led' }],
+    wires: [
+      { id: 'a', from: 'pot:VCC', to: 'uno:5V' }, { id: 'b', from: 'pot:GND', to: 'uno:GND.1' },
+      { id: 'c', from: 'pot:SIG', to: 'uno:A0' },
+      { id: 'd', from: 'uno:9', to: 'led:A' }, { id: 'e', from: 'led:C', to: 'uno:GND.2' },
+    ],
+  };
+  const s = new Simulation(w, hex('pot'));
+  s.runFor(0.2);
+  s.frame();
+  s.runFor(0.2);
+  let f = s.frame();
+  const adc = Number([...f.serial.matchAll(/adc (\d+)/g)].at(-1)![1]);
+  assert.ok(Math.abs(adc - 0.25 * 1023) <= 2, `adc ${adc}`);
+  assert.ok(Math.abs(f.leds.led - 0.25) < 0.03, `pwm brightness ${f.leds.led}`);
+  s.input('pot', 'value', 0.75);
+  s.runFor(0.2);
+  s.frame();
+  s.runFor(0.2);
+  f = s.frame();
+  assert.ok(Math.abs(f.leds.led - 0.75) < 0.03, `pwm brightness ${f.leds.led}`);
+});
+
+test('servo follows write(0/90/180)', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'sv', type: 'wokwi-servo' }],
+    wires: [{ id: 'a', from: 'uno:9', to: 'sv:PWM' }, { id: 'b', from: 'sv:GND', to: 'uno:GND.1' }],
+  };
+  const s = new Simulation(w, hex('servo'));
+  const angles: number[] = [];
+  for (const t of [0.3, 0.4, 0.4]) { s.runFor(t); angles.push(s.frame().servos.sv); }
+  assert.deepEqual(angles.map((a) => Math.round(a / 5) * 5), [0, 90, 180]);
+});
+
+test('SSD1306 over I2C shows what Adafruit_SSD1306 drew', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'oled', type: 'wokwi-ssd1306' }],
+    wires: [
+      { id: 'a', from: 'uno:A4', to: 'oled:DATA' }, { id: 'b', from: 'uno:A5', to: 'oled:CLK' },
+      { id: 'c', from: 'oled:GND', to: 'uno:GND.1' }, { id: 'd', from: 'oled:VIN', to: 'uno:5V' },
+    ],
+  };
+  const s = new Simulation(w, hex('oled'));
+  s.runFor(1.0);
+  const f = s.frame();
+  assert.match(f.serial, /drawn/);
+  const d = s.oled('oled')!;
+  let lit = 0;
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) lit += d.pixel(x, y);
+  assert.equal(lit, 101); // 10x10 square + one pixel
+  assert.equal(d.pixel(5, 5), 1);
+  assert.equal(d.pixel(14, 14), 1);
+  assert.equal(d.pixel(15, 15), 0);
+  assert.equal(d.pixel(100, 50), 1);
+  assert.ok(f.displays.oled && f.displays.oled.format === '1bit');
+});
+
+test('serial input reaches the firmware', () => {
+  const s = new Simulation({ parts: [uno], wires: [] }, hex('echo'));
+  s.runFor(0.05);
+  assert.match(s.frame().serial, /ready/);
+  s.serialWrite('abc');
+  s.runFor(0.05);
+  assert.equal(s.frame().serial, 'ABC');
+});
