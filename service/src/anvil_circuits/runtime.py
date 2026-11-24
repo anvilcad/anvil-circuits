@@ -114,13 +114,36 @@ class Run:
         rx = re.compile(serial) if serial else None
         seen = {"serial": ""}
 
+        # LED brightness in one ~33 ms frame is 0 or 1 for a slow blink; window_s
+        # averages the on-time over the trailing window of simulated time instead.
+        window = float(led.get("window_s", 0.0)) if led else 0.0
+        hist: list[tuple[float, float, float]] = []  # (t_start, t_end, brightness)
+        prev_t = [t0]
+
+        def led_value(f: dict[str, Any]) -> float | None:
+            b = f.get("leds", {}).get(led["id"]) if led else None
+            t = float(f.get("t_sim", 0.0))
+            if b is not None:
+                hist.append((prev_t[0], t, b))
+            prev_t[0] = t
+            if b is None or window <= 0:
+                return b
+            if t - t0 < window:
+                return None  # not enough history yet
+            lo = t - window
+            num = sum(bb * (min(e, t) - max(s_, lo)) for s_, e, bb in hist if e > lo)
+            return num / window
+
+        cur = {"led": None}
+
         def pred(f: dict[str, Any]) -> bool:
             seen["serial"] = self.serial_log[start_len:]
             ok = True
             if rx is not None:
                 ok = ok and bool(rx.search(seen["serial"]))
             if led is not None:
-                b = f.get("leds", {}).get(led["id"])
+                b = led_value(f)
+                cur["led"] = b
                 ok = ok and b is not None and led.get("min", 0) <= b <= led.get("max", 1)
             return ok or f.get("t_sim", 0) - t0 > timeout_s
 
@@ -130,12 +153,12 @@ class Run:
             f = await fut
         finally:
             self.waiters = [w for w in self.waiters if w[1] is not fut]
-        matched = f.get("t_sim", 0) - t0 <= timeout_s or (
-            (rx is None or bool(rx.search(seen["serial"])))
-            and (led is None or led.get("min", 0) <= f.get("leds", {}).get(led["id"], -1)
-                 <= led.get("max", 1)))
+        led_ok = led is None or (cur["led"] is not None
+                                 and led.get("min", 0) <= cur["led"] <= led.get("max", 1))
+        matched = (rx is None or bool(rx.search(seen["serial"]))) and led_ok
         return {"passed": bool(matched), "t_sim": f.get("t_sim"), "waited_s": f.get("t_sim", 0) - t0,
-                "serial": seen["serial"][-4000:], "leds": f.get("leds", {})}
+                "serial": seen["serial"][-4000:], "leds": f.get("leds", {}),
+                **({"led_value": cur["led"]} if led is not None else {})}
 
     async def until(self, t_sim: float, wall_timeout: float) -> dict[str, Any]:
         """Wait for the first frame at or past simulated time t_sim, collecting frames."""

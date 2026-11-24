@@ -72,7 +72,8 @@ def test_wire_build_run_expect(fixture_project, tmp_path) -> None:
                 assert r["result"]["board"] == uno, r
                 r = await call("sim.expect", serial="on\\r\\noff", timeout_s=2)
                 assert r["result"]["passed"], r
-                r = await call("sim.expect", led={"id": led, "min": 0.4, "max": 0.6}, timeout_s=3)
+                r = await call("sim.expect", led={"id": led, "min": 0.4, "max": 0.6, "window_s": 2.0},
+                               timeout_s=4)
                 assert r["result"]["passed"], r
                 r = await call("sim.expect", serial="never printed", timeout_s=0.3)
                 assert r["result"]["passed"] is False
@@ -135,7 +136,8 @@ def test_pico_micropython_run(fixture_project, tmp_path) -> None:
                 assert r["result"]["board"] == "pico", r
                 r = await call("sim.expect", serial="t\\r\\nt\\r\\nt", timeout_s=3)
                 assert r["result"]["passed"], r
-                r = await call("sim.expect", led={"id": "led", "min": 0.3, "max": 0.7}, timeout_s=3)
+                r = await call("sim.expect", led={"id": "led", "min": 0.3, "max": 0.7, "window_s": 1.0},
+                               timeout_s=4)
                 assert r["result"]["passed"], r
                 await call("sim.stop")
         finally:
@@ -179,7 +181,8 @@ def test_esp32_micropython_run(fixture_project, tmp_path) -> None:
                 assert r["result"]["board"] == "esp", r
                 r = await call("sim.expect", serial="t\\r\\nt\\r\\nt", timeout_s=20)
                 assert r["result"]["passed"], r
-                r = await call("sim.expect", led={"id": "led", "min": 0.3, "max": 0.7}, timeout_s=5)
+                r = await call("sim.expect", led={"id": "led", "min": 0.3, "max": 0.7, "window_s": 1.0},
+                               timeout_s=6)
                 assert r["result"]["passed"], r
                 await call("sim.stop")
         finally:

@@ -8,3 +8,6 @@ research/feasibility/esp32/esp32_host
 __pycache__/
 *.pyc
 .env/
+*.kicad_prl
+*-backups/
+fp-info-cache
