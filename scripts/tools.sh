@@ -162,6 +162,16 @@ esp32() {
   log "esp32-host built (QEMU ${ESP32_QEMU_COMMIT:0:7}, host $hosth)"
 }
 
+firmware() {  # stock firmware images the emulated boards boot (MicroPython for the Pico and ESP32)
+  local d="$H/firmware" v="micropython-$MICROPYTHON_PICO_VERSION-pico+esp32"
+  if installed "$d" "$v"; then log "MicroPython $MICROPYTHON_PICO_VERSION (Pico, ESP32) present"; return; fi
+  mkdir -p "$d"
+  fetch "$MICROPYTHON_PICO_URL" "$MICROPYTHON_PICO_SHA256" "$d/micropython-rpi-pico-$MICROPYTHON_PICO_VERSION.uf2"
+  fetch "$MICROPYTHON_ESP32_URL" "$MICROPYTHON_ESP32_SHA256" "$d/micropython-esp32-$MICROPYTHON_PICO_VERSION.bin"
+  echo "$v" > "$d/VERSION"
+  log "MicroPython $MICROPYTHON_PICO_VERSION for the Pico and the ESP32 installed"
+}
+
 status() {
   for c in kicad ngspice arduino firmware esp32; do
     printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
