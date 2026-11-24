@@ -76,11 +76,13 @@ kicad() {
 
 ngspice() {
   local d="$H/ngspice" v="$NGSPICE_VERSION"
-  if installed "$d" "$v" && ls "$d"/lib/libngspice.so* >/dev/null 2>&1; then log "ngspice $v present"; return; fi
+  if installed "$d" "$v" && [ -x "$d/bin/ngspice" ]; then log "ngspice $v present"; return; fi
   local src="$H/cache/ngspice-$v.tar.gz" b="$H/cache/ngspice-$v-build"
   fetch "$NGSPICE_URL" "$NGSPICE_SHA256" "$src"
   rm -rf "$b" && mkdir -p "$b" && tar -xzf "$src" -C "$b" --strip-components=1
-  (cd "$b" && ./configure --prefix="$d.new" --with-ngshared --enable-xspice --enable-cider \
+  # The CLI, not libngspice: circuitsd runs it as a capped batch process (see
+  # service/src/anvil_circuits/spice.py), so a crashed run cannot take it down.
+  (cd "$b" && ./configure --prefix="$d.new" --enable-xspice --enable-cider \
       --enable-openmp --disable-debug --without-x >"$b/configure.log" 2>&1 \
    && capped 1G make -j2 >"$b/build.log" 2>&1 && make install >>"$b/build.log" 2>&1) \
     || { log "ngspice build failed; see $b/*.log"; return 1; }
