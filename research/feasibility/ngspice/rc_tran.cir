@@ -1,0 +1,12 @@
+* RC transient with per-device power
+.include base.inc
+.option savecurrents
+.control
+save all @r1[p] @rl[p] @c1[p]
+tran 10u 20m
+meas tran pR1avg AVG @r1[p] FROM=0 TO=20m
+meas tran pRLavg AVG @rl[p] FROM=0 TO=20m
+meas tran vmax MAX v(out)
+wrdata rc_tran.dat v(out) @r1[p] @rl[p]
+.endc
+.end

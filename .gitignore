@@ -1,5 +1,10 @@
-.venv/
 node_modules/
+build/
+*.dat
+*.log
+research/feasibility/simavr/blink_probe
+research/feasibility/esp32/esp32_host
+.venv/
 __pycache__/
 *.pyc
 .env/

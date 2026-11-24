@@ -1,0 +1,10 @@
+* RC AC sweep
+.include base.inc
+.control
+op
+print v(out) @R1[p] @RL[p] @V1[p]
+ac dec 20 1 100k
+meas ac f3db WHEN vdb(out)=-3 CROSS=1
+meas ac g1k FIND vdb(out) AT=1k
+.endc
+.end
