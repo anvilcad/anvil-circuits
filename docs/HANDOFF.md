@@ -1,4 +1,4 @@
-# Handoff: anvil-circuits (2026-11-24, end of night)
+# Handoff: anvil-circuits (updated 2026-11-24, evening)
 
 Written by anvil-circuits-13 (reports to manager-18-c4). Each claim below is dated
 2026-11-24 and was checked that day; verify before relying on it.
@@ -20,6 +20,25 @@ The repo is pushed to main and is installed through ownbox as the user unit
 | 7 ownbox | done | fresh install, update and remove proven (real and sandboxed; see the end of this file). |
 
 Tests: service 31 pass, plus 2 that need a private engine and 35 that need the KiCad demo sweep. Runtime 16 pass.
+
+## Added after the night (2026-11-24, afternoon and evening)
+
+| What | For | Where |
+|---|---|---|
+| System KiCad first (kicad-cli on PATH or a Flatpak). Accepted at version 9.0.8 or later (the oldest tested) when it passes a netlist probe written in KiCad 9 format; otherwise the bundled 10.0.8. A system ngspice of version 47 or later skips the build. The choice goes in `cli.json`, shown by `status` | Bogdan | scripts/tools.sh, service kicad.py / spice.py |
+| Progress, speed and ETA for every wait in the installer: downloads, KiCad extraction, ngspice and QEMU compiles (counted), configure, clone, build tools and the Arduino core (timed against measured durations) | Bogdan | scripts/tools.sh `progress`, `timed` |
+| Git over SSH in the installer (the ESP32 QEMU fork) | Bogdan | tools.lock |
+| Lockstep `sim.step {seconds, pins, inputs, sub, trace, watch}`, `sim.start {paused}`, a `display` block in every reply, `sim.inputs` with labels, an analog joystick and a slide switch | anvil-motion (CR-motion-3) | docs/EMULATOR_TIMING.md |
+| Per-connection sessions in circuitsd | anvil-ba / anvil-19 | server.py |
+
+Verified tonight in sandboxed ownbox installs on disk:
+- System KiCad present: 29 s, 447 MB.
+- Absent: 279 s, 2.1 GB.
+- A too-old KiCad is refused.
+
+Readers checked against KiCad 9:
+- 36 demo projects;
+- 19 boards, worst error 5e-7 mm.
 
 ## Not done, and the exact next steps
 
