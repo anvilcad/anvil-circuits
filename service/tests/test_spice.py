@@ -98,3 +98,13 @@ R2 /rect_out GND 100k
 def test_control_blocks_are_refused() -> None:
     with pytest.raises(spice.SpiceError):
         spice.prepare("* t\nR1 a 0 1\n.control\nrun\n.endc\n", [".op"])
+
+
+def test_xspice_code_models_load() -> None:
+    """Digital and behavioural parts need the XSPICE code models (spinit)."""
+    net = "* xspice\nV1 a 0 1\nR1 a 0 1k\nA1 a b amp\n.model amp gain(gain=2)\nR2 b 0 1k\n"
+    p = spice.prepare(net, [".op"])
+    plots, _ = spice.run(p)
+    assert plots[-1].vectors["v(n2)"][0] == pytest.approx(2.0)
+    s = spice.summarise(plots[-1], p)
+    assert s["ideal"] == ["A1"] and s["balance"]["ok"] is None

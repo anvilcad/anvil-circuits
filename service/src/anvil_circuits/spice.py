@@ -72,6 +72,11 @@ def _env() -> dict[str, str]:
     for lib in (home() / "ngspice" / "lib", home() / "ngspice" / "usr" / "lib"):
         if lib.exists():
             env["LD_LIBRARY_PATH"] = f"{lib}:{env.get('LD_LIBRARY_PATH', '')}".rstrip(":")
+    # spinit (and through it the XSPICE code models) is found via its compiled-in
+    # prefix; pointing at it explicitly keeps a moved install working.
+    scripts = home() / "ngspice" / "share" / "ngspice" / "scripts"
+    if scripts.exists():
+        env.setdefault("SPICE_SCRIPTS", str(scripts))
     return env
 
 
@@ -132,8 +137,23 @@ def prepare(netlist: str, analyses: list[str] | None = None) -> Prepared:
             continue
         kind = s[0].upper()
         tok = s.split()
-        if depth > 0 or kind not in _TERMINALS and kind != "X":
+        if depth > 0 or kind not in _TERMINALS and kind not in "XA":
             body.append(line)
+            continue
+        if kind == "A":
+            # XSPICE: A name <port>... model, where a port is a node, "[n1 n2]",
+            # or carries a %v/%d/%i... modifier. Every bare identifier between
+            # the name and the model is a node.
+            def ren(m: re.Match[str]) -> str:
+                nd = m.group(0)
+                if nd in GROUND:
+                    return "0"
+                return to_safe.setdefault(nd, f"n{len(to_safe) + 1}")
+            ports = re.sub(r"(?<![%\w])[A-Za-z_/][\w/+.-]*|(?<![%\w])\d+[A-Za-z_][\w/+.-]*",
+                           lambda m: m.group(0) if m.group(0).startswith("%") else ren(m),
+                           " ".join(tok[1:-1]))
+            elements.append(Element(tok[0], "A", []))
+            body.append(f"{tok[0]} {ports} {tok[-1]}")
             continue
         if kind == "X":
             # X name n1 n2 ... subckt [params]: nodes run up to the last token
@@ -248,8 +268,12 @@ def device_power(plot: Plot, prepared: Prepared) -> dict[str, Any]:
     n = len(next(iter(plot.vectors.values())))
     out: dict[str, list[float]] = {}
     missing: dict[str, str] = {}
+    ideal: list[str] = []
     for e in prepared.elements:
         lname = e.name.lower()
+        if e.kind == "A":  # XSPICE blocks are ideal: no terminal currents, no power
+            ideal.append(e.name)
+            continue
         try:
             vs = [_v(plot, nd, prepared, n) for nd in e.nodes]
         except KeyError as k:
@@ -276,7 +300,7 @@ def device_power(plot: Plot, prepared: Prepared) -> dict[str, Any]:
                 continue
             out[e.name] = [sum(v[k] * c[k] for v, c in zip(vs, curs))  # type: ignore[index]
                            for k in range(n)]
-    return {"power": out, "not_computed": missing}
+    return {"power": out, "not_computed": missing, "ideal": ideal}
 
 
 def summarise(plot: Plot, prepared: Prepared, t_from: float | None = None,
@@ -303,13 +327,15 @@ def summarise(plot: Plot, prepared: Prepared, t_from: float | None = None,
         window = [t[idx[0]], t[idx[-1]]]
     total_abs = sum(abs(d["avg_W"]) for d in devs.values()) or 1.0
     bal = sum(d["avg_W"] for d in devs.values())
-    return {
-        "devices": devs,
-        "window_s": window,
-        "balance": {"sum_W": bal, "relative": bal / total_abs,
-                    "ok": abs(bal) / total_abs < 1e-3 and not p["not_computed"]},
-        "not_computed": p["not_computed"],
-    }
+    balance: dict[str, Any] = {"sum_W": bal, "relative": bal / total_abs,
+                               "ok": abs(bal) / total_abs < 1e-3 and not p["not_computed"]}
+    if p["ideal"]:
+        # An ideal block can deliver power from nowhere, so the sum need not be
+        # zero; say so rather than fail every mixed-signal circuit.
+        balance["ok"] = None
+        balance["note"] = f"not applicable: ideal XSPICE blocks {p['ideal']}"
+    return {"devices": devs, "window_s": window, "balance": balance,
+            "not_computed": p["not_computed"], "ideal": p["ideal"]}
 
 
 def vectors_for_kicad(plot: Plot, prepared: Prepared) -> dict[str, Any]:

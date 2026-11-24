@@ -90,12 +90,16 @@ ngspice() {
   rm -rf "$b" && mkdir -p "$b" && tar -xzf "$src" -C "$b" --strip-components=1
   # The CLI, not libngspice: circuitsd runs it as a capped batch process (see
   # service/src/anvil_circuits/spice.py), so a crashed run cannot take it down.
-  (cd "$b" && capped "$CAP_NGSPICE" ./configure --prefix="$d.new" --enable-xspice --enable-cider \
+  # Configure with the FINAL prefix and stage through DESTDIR: ngspice compiles
+  # its prefix into the binary (spinit) and into spinit (XSPICE code model
+  # paths), so building for "$d.new" and renaming broke both (found 2026-11-24).
+  (cd "$b" && capped "$CAP_NGSPICE" ./configure --prefix="$d" --enable-xspice --enable-cider \
       --enable-openmp --disable-debug --without-x >"$b/configure.log" 2>&1 \
-   && capped "$CAP_NGSPICE" make -j2 >"$b/build.log" 2>&1 && make install >>"$b/build.log" 2>&1) \
+   && capped "$CAP_NGSPICE" make -j2 >"$b/build.log" 2>&1 \
+   && make install DESTDIR="$b/stage" >>"$b/build.log" 2>&1) \
     || { log "ngspice build failed; see $b/*.log"; return 1; }
   rm -rf "$d.old"; [ -d "$d" ] && mv "$d" "$d.old"
-  mv "$d.new" "$d" && rm -rf "$d.old" "$b"
+  mv "$b/stage$d" "$d" && rm -rf "$d.old" "$b"
   echo "$v" > "$d/VERSION"
   log "ngspice $v installed"
 }

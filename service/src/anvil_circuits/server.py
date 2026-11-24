@@ -207,7 +207,7 @@ class Service:
                 if not last.complex:
                     w = window_s or [None, None]
                     res["power"] = spice.summarise(last, prep, w[0], w[1])
-                    if not res["power"]["balance"]["ok"]:
+                    if res["power"]["balance"]["ok"] is False:
                         res["status"] = "failed_checks"
                 self.runs[rid] = res
             except Exception as e:  # reported through the result, never lost
