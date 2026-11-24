@@ -170,6 +170,16 @@ def run_power(netlist: str, sheets: list[Any], duty: dict[str, float],
             "board_load_mA": board_mA}
 
 
+def all_pins_high(project: Any) -> dict[str, float]:
+    """Duty 1 on every MCU pin that has a net: the worst case for heat."""
+    nl = project.netlist()
+    sheets = [read_sheet(f, nl.pin_nets, project.name) for f in project.sheet_files()]
+    mcu, _board = _mcu_symbol(sheets)
+    return {_arduino_pin(p["name"]): 1.0 for p in mcu["pins"]
+            if p["net"] and p["net"] != "GND" and not p["net"].startswith("unconnected")
+            and p["name"] not in RAIL_PINS and p["name"] != "VIN"}
+
+
 def table(project: Any, duty: dict[str, float] | None, supplies: dict[str, float],
           board_supply_net: str | None = None) -> dict[str, Any]:
     """Full power table for a project: the circuit (run basis if duties are given,

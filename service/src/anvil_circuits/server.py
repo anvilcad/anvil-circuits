@@ -562,13 +562,15 @@ class Service:
         source "run": circuit power weighted by the pin duties of the last firmware run
         (or `duty` given explicitly) plus the board from datasheet estimates.
         source "estimate": the same with every MCU pin low (no run needed).
+        source "worst": every MCU output pin high (duty 1): everything switched on, the
+        thermal design case; MCU pins that are inputs in the real firmware are driven too.
         supplies: external supply nets, e.g. {"+12V": 12}; board_supply_net: which of
         them feeds the MCU board's regulator (VIN).
         """
         p = self.need_project()
-        if source not in ("run", "estimate"):
-            raise RpcError("validation", "source must be 'run' or 'estimate' (spice power "
-                                         "comes with spice.result)")
+        if source not in ("run", "estimate", "worst"):
+            raise RpcError("validation", "source must be 'run', 'estimate' or 'worst' (spice "
+                                         "power comes with spice.result)")
         if source == "run" and duty is None:
             if self.sim is not None:
                 await self.sim_stats()
@@ -576,8 +578,10 @@ class Service:
                 raise RpcError("validation", "no firmware run yet: run sim.start/sim.script, "
                                              "or pass duty")
             duty = self.last_stats["duty"]
+        if source == "worst":
+            duty = await asyncio.to_thread(power.all_pins_high, p)
         try:
-            res = await asyncio.to_thread(power.table, p, duty if source == "run" else {},
+            res = await asyncio.to_thread(power.table, p, duty if source in ("run", "worst") else {},
                                           supplies or {}, board_supply_net)
         except power.PowerError as e:
             raise RpcError("validation", str(e)) from None
