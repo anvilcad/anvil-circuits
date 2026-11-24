@@ -19,6 +19,11 @@ repo="$(dirname "$here")"
 source <(grep -E '^[A-Z0-9_]+=' "$here/tools.lock" | sed 's/[[:space:]]*#.*$//')
 H="${ANVIL_CIRCUITS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/anvil-circuits}"
 mkdir -p "$H/cache"
+# Per-step memory caps; override when the box is busy (each step gets its own
+# scope, so a cap on the calling shell does not reach them).
+CAP_KICAD=${ANVIL_CIRCUITS_CAP_KICAD:-1500M}
+CAP_NGSPICE=${ANVIL_CIRCUITS_CAP_NGSPICE:-1G}
+CAP_ESP32=${ANVIL_CIRCUITS_CAP_ESP32:-2G}
 log() { printf 'anvil-circuits tools: %s\n' "$*" >&2; }
 tty_yes() {  # tty_yes "question" default(y|n) -> 0 for yes. No TTY: the default.
   local q=$1 def=$2 a
@@ -32,6 +37,9 @@ tty_yes() {  # tty_yes "question" default(y|n) -> 0 for yes. No TTY: the default
 capped() {  # capped MEM cmd... ; runs uncapped if there is no systemd user manager
   local mem=$1 state; shift
   state=$(systemctl --user is-system-running 2>/dev/null || true)
+  # ANVIL_CIRCUITS_IN_SCOPE=1: the caller already runs us in a capped scope
+  # (used to measure a whole install's peak); do not start nested scopes.
+  if [ -n "${ANVIL_CIRCUITS_IN_SCOPE:-}" ]; then "$@"; return; fi
   if command -v systemd-run >/dev/null && [[ $state == running || $state == degraded ]]; then
     systemd-run --user --scope --quiet --collect -p "MemoryMax=$mem" -p MemorySwapMax=0 -- "$@"
   else
@@ -66,7 +74,7 @@ kicad() {
   # with dwarfs, and that process alone held 1.03 GB RSS per kicad-cli call
   # (measured 2026-11-24). Extracted it is 1.7 GB of disk and no FUSE.
   rm -rf "$d/app.new" "$d/squashfs-root"
-  (cd "$d" && capped 1500M "$img" --appimage-extract >/dev/null)
+  (cd "$d" && capped "$CAP_KICAD" "$img" --appimage-extract >/dev/null)
   mv "$d/squashfs-root" "$d/app.new"
   rm -rf "$d/app.old"; [ -d "$d/app" ] && mv "$d/app" "$d/app.old"
   mv "$d/app.new" "$d/app" && rm -rf "$d/app.old" "$img" "$d/KiCad.AppImage"
@@ -82,9 +90,9 @@ ngspice() {
   rm -rf "$b" && mkdir -p "$b" && tar -xzf "$src" -C "$b" --strip-components=1
   # The CLI, not libngspice: circuitsd runs it as a capped batch process (see
   # service/src/anvil_circuits/spice.py), so a crashed run cannot take it down.
-  (cd "$b" && ./configure --prefix="$d.new" --enable-xspice --enable-cider \
+  (cd "$b" && capped "$CAP_NGSPICE" ./configure --prefix="$d.new" --enable-xspice --enable-cider \
       --enable-openmp --disable-debug --without-x >"$b/configure.log" 2>&1 \
-   && capped 1G make -j2 >"$b/build.log" 2>&1 && make install >>"$b/build.log" 2>&1) \
+   && capped "$CAP_NGSPICE" make -j2 >"$b/build.log" 2>&1 && make install >>"$b/build.log" 2>&1) \
     || { log "ngspice build failed; see $b/*.log"; return 1; }
   rm -rf "$d.old"; [ -d "$d" ] && mv "$d" "$d.old"
   mv "$d.new" "$d" && rm -rf "$d.old" "$b"
@@ -122,7 +130,7 @@ esp32() {
      --disable-werror --enable-gcrypt --enable-slirp --disable-docs --disable-gtk --disable-sdl \
      --disable-opengl --disable-vnc --disable-alsa --disable-pa --disable-pipewire --disable-jack \
      --disable-oss --disable-sndio >"$s/ac-configure.log" 2>&1 \
-   && PATH="$H/cache/buildvenv/bin:$PATH" capped 2G make -j2 >"$s/ac-build.log" 2>&1)
+   && PATH="$H/cache/buildvenv/bin:$PATH" capped "$CAP_ESP32" make -j2 >"$s/ac-build.log" 2>&1)
   (cd "$s/build" && rm -f qemu-system-xtensa \
    && PATH="$H/cache/buildvenv/bin:$PATH" ninja -d keeprsp qemu-system-xtensa >/dev/null \
    && cc -O2 -c -fPIE -o ac-host.o "$repo/backends/esp32/host.c" \
