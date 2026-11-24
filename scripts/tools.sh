@@ -51,7 +51,7 @@ capped() {  # capped MEM cmd... ; runs uncapped if there is no systemd user mana
 # (ownbox --yes, agents, logs): a plain line every 10 s, so logs stay readable.
 progress() {
   local label=$1 total=$2 unit=$3 pid=$4; shift 4
-  local t0 now cur rate eta pct last=0 every=10 tty=
+  local t0 now cur rate eta pct shown el last=0 every=10 tty=
   [ -t 2 ] && tty=1 && every=1
   t0=$(date +%s)
   # without a terminal, the first line waits one interval: a rate measured over the
@@ -64,7 +64,17 @@ progress() {
     last=$now
     cur=$("$@" 2>/dev/null || echo 0)
     [ -n "$cur" ] || cur=0
-    local el=$((now - t0)); [ "$el" -gt 0 ] || el=1
+    el=$((now - t0)); [ "$el" -gt 0 ] || el=1
+    if [ "$unit" = s ]; then
+      # no measurable total: elapsed time against the duration measured on a reference run
+      if [ "$cur" -lt "$total" ]; then eta="~$((total - cur))s"; else eta="longer than usual"; fi
+      if [ -n "$tty" ]; then
+        printf '\r  %s: %ss elapsed, typically %ss, ETA %s   ' "$label" "$cur" "$total" "$eta" >&2
+      else
+        printf '  %s: %ss elapsed, typically %ss, ETA %s\n' "$label" "$cur" "$total" "$eta" >&2
+      fi
+      continue
+    fi
     if [ "$total" -gt 0 ] 2>/dev/null; then
       pct=$((cur * 100 / total)); [ "$pct" -le 100 ] || pct=100
       rate=$((cur / el))
@@ -72,7 +82,6 @@ progress() {
     else
       pct="?"; rate=$((cur / el)); eta="?"
     fi
-    local shown
     if [ "$unit" = B ]; then
       shown="$((cur / 1048576))/$((total / 1048576)) MB, $(awk "BEGIN{printf \"%.1f\", $rate/1048576}") MB/s"
     else
@@ -86,6 +95,16 @@ progress() {
   done
   [ -n "$tty" ] && printf '\n' >&2
   wait "$pid"
+}
+
+# timed LABEL TYPICAL_S CMD...: run CMD, showing elapsed time against a measured typical
+# duration (for steps with no measurable total: configure, package installs).
+# Bogdan, 2026-11-24: progress "should be everywhere where there is a wait".
+timed() {
+  local label=$1 typ=$2 t0; shift 2
+  t0=$(date +%s)
+  "$@" &
+  progress "$label" "$typ" s $! sh -c "echo \$(( \$(date +%s) - $t0 ))"
 }
 
 fetch() {  # fetch URL SHA256 OUT, with progress, speed and ETA
@@ -257,8 +276,10 @@ arduino() {
   tar -xzf "$H/cache/arduino-cli-$ARDUINO_CLI_VERSION.tgz" -C "$d/bin" arduino-cli
   export ARDUINO_DIRECTORIES_DATA="$d/data" ARDUINO_DIRECTORIES_DOWNLOADS="$H/cache/arduino" \
          ARDUINO_DIRECTORIES_USER="$d/user"
-  "$d/bin/arduino-cli" core update-index >/dev/null
-  "$d/bin/arduino-cli" core install "$ARDUINO_AVR_CORE" >/dev/null
+  log "installing the Arduino AVR core (compiler and libraries, ~140 MB download)"
+  timed "arduino core" "$TYPICAL_ARDUINO_CORE_S" sh -c \
+    "'$d/bin/arduino-cli' core update-index >/dev/null && '$d/bin/arduino-cli' core install '$ARDUINO_AVR_CORE' >/dev/null" \
+    || { log "arduino core install failed"; return 1; }
   echo "$v" > "$d/VERSION"
   log "arduino-cli $ARDUINO_CLI_VERSION with $ARDUINO_AVR_CORE installed"
 }
@@ -277,19 +298,35 @@ esp32() {
        && [ -z "${ANVIL_CIRCUITS_BUILD_ESP32:-}" ]; then
       log "skipped ESP32 emulator build (rerun with ANVIL_CIRCUITS_BUILD_ESP32=1 scripts/tools.sh install esp32)"; return
     fi
-    [ -d "$s/.git" ] || git clone -q -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"
+    if [ ! -d "$s/.git" ]; then
+      log "cloning the ESP32 QEMU fork (about 200 MB)"
+      if [ -t 2 ]; then
+        git clone --progress -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"   # git's own meter
+      else
+        timed "clone" "$TYPICAL_QEMU_CLONE_S" git clone -q -b picsimlab-esp32 "$ESP32_QEMU_REPO" "$s"
+      fi || { log "clone failed"; return 1; }
+    fi
     # a cache cloned before the switch to SSH still has its HTTPS remote: rewrite it
     git -C "$s" remote set-url origin "$ESP32_QEMU_REPO"
     git -C "$s" fetch -q origin "$ESP32_QEMU_COMMIT" 2>/dev/null || true
     git -C "$s" checkout -q "$ESP32_QEMU_COMMIT"
-    uv venv -q "$H/cache/buildvenv" 2>/dev/null || true
-    uv pip install -q -p "$H/cache/buildvenv" ninja meson
-    (cd "$s" && PATH="$H/cache/buildvenv/bin:$PATH" ./configure --target-list=xtensa-softmmu \
-       --disable-werror --enable-gcrypt --enable-slirp --disable-docs --disable-gtk --disable-sdl \
-       --disable-opengl --disable-vnc --disable-alsa --disable-pa --disable-pipewire --disable-jack \
-       --disable-oss --disable-sndio >"$s/ac-configure.log" 2>&1 \
-     && PATH="$H/cache/buildvenv/bin:$PATH" capped "$CAP_ESP32" make -j2 >"$s/ac-build.log" 2>&1) \
-      || { log "QEMU build failed; see $s/ac-*.log"; return 1; }
+    log "build tools (meson, ninja) for the QEMU build"
+    timed "build tools" "$TYPICAL_BUILDVENV_S" sh -c \
+      "uv venv -q '$H/cache/buildvenv' 2>/dev/null; uv pip install -q -p '$H/cache/buildvenv' ninja meson" \
+      || { log "could not install meson/ninja"; return 1; }
+    log "configuring QEMU"
+    timed "configure" "$TYPICAL_QEMU_CONFIGURE_S" sh -c "cd '$s' && PATH='$H/cache/buildvenv/bin':\$PATH ./configure \
+       --target-list=xtensa-softmmu --disable-werror --enable-gcrypt --enable-slirp --disable-docs \
+       --disable-gtk --disable-sdl --disable-opengl --disable-vnc --disable-alsa --disable-pa \
+       --disable-pipewire --disable-jack --disable-oss --disable-sndio >'$s/ac-configure.log' 2>&1" \
+      || { log "QEMU configure failed; see $s/ac-configure.log"; return 1; }
+    log "compiling QEMU for the ESP32 ($QEMU_BUILD_STEPS steps, -j2)"
+    : > "$s/ac-build.log"
+    (cd "$s" && PATH="$H/cache/buildvenv/bin:$PATH" capped "$CAP_ESP32" make -j2 >"$s/ac-build.log" 2>&1) &
+    # ninja prints [n/N] per finished step; count against the total measured for this config
+    progress "compile" "$QEMU_BUILD_STEPS" steps $! \
+      sh -c "grep -o '\[[0-9]*/' '$s/ac-build.log' | tail -1 | tr -d '[/'" \
+      || { log "QEMU build failed; see $s/ac-build.log"; return 1; }
     (cd "$s/build" && rm -f qemu-system-xtensa \
      && PATH="$H/cache/buildvenv/bin:$PATH" ninja -d keeprsp qemu-system-xtensa >/dev/null)
   fi

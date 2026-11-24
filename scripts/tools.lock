@@ -33,3 +33,11 @@ MICROPYTHON_PICO_URL=https://micropython.org/resources/firmware/RPI_PICO-2026082
 MICROPYTHON_PICO_SHA256=e1160e602e277d85920adb5fe741435edccba9ba6ecadc85fdab75252eeff4e9  # (tofu)
 MICROPYTHON_ESP32_URL=https://micropython.org/resources/firmware/ESP32_GENERIC-20260824-v1.29.0.bin
 MICROPYTHON_ESP32_SHA256=e67ad6015a0a504c1fec9aa9bbf589d0432ed28e62546f4f8dd8a147f8bd95f6  # (tofu)
+# Typical durations for steps with no measurable total (elapsed time is shown against
+# these; measured on archserver, Ryzen 5 5600, 2026-11-24, -j2):
+TYPICAL_ARDUINO_CORE_S=20
+TYPICAL_BUILDVENV_S=5
+TYPICAL_QEMU_CLONE_S=60
+TYPICAL_QEMU_CONFIGURE_S=15
+# QEMU build progress: ninja steps for xtensa-softmmu with the flags in tools.sh (measured)
+QEMU_BUILD_STEPS=2570
