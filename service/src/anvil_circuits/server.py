@@ -16,6 +16,7 @@ import json
 import sys
 import traceback
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
@@ -323,19 +324,27 @@ class Service:
         w = self._wiring(wiring)
         if not w.doc.get("board"):
             raise RpcError("validation", f"wiring {w.doc['name']!r} has no board part")
-        hexf = p.root / ".anvil-circuits" / "build" / name / f"{name}.ino.hex"
-        if build:
-            res = await self.fw_build(name)
-            if not res["ok"]:
-                raise RpcError("validation", "firmware build failed",
-                               {"diagnostics": res["diagnostics"]})
-        if not hexf.exists():
-            raise RpcError("validation", f"no build of {name}; call fw.build")
+        board_type = next(x["type"] for x in w.doc["parts"] if x["id"] == w.doc["board"])
+        res = await self.fw_build(name, board_type) if (build or board_type in
+                                                         firmware.MICROPYTHON) else None
+        if res is not None and not res["ok"]:
+            raise RpcError("validation", "firmware build failed",
+                           {"diagnostics": res["diagnostics"]})
+        if board_type in firmware.MICROPYTHON:
+            import base64
+            assert res is not None
+            load = {"uf2_b64": base64.b64encode(Path(res["image"]).read_bytes()).decode(),
+                    "script": firmware.read(p.root, name, "main.py")}
+        else:
+            hexf = p.root / ".anvil-circuits" / "build" / name / f"{name}.ino.hex"
+            if not hexf.exists():
+                raise RpcError("validation", f"no build of {name}; call fw.build")
+            load = {"hex": hexf.read_text()}
         if self.sim is not None:
             await self.sim.stop()
         self._run_seq += 1
         run = Run(f"sim-{self._run_seq:04d}", self.notify)
-        await run.start(w.doc, hexf.read_text())
+        await run.start(w.doc, load)
         await run.send({"op": "start", "speed": speed})
         self.sim = run
         return {"run_id": run.run_id, "board": w.doc["board"]}

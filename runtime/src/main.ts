@@ -1,7 +1,7 @@
 // Board runtime process: JSON lines on stdin (commands from circuitsd) and
 // stdout (events). stderr is for diagnostics only.
 //
-// Commands: load {wiring, hex} | start {speed?} | pause | reset | step {seconds}
+// Commands: load {wiring, hex | uf2_b64, script?} | start {speed?} | pause | reset | step {seconds}
 //           input {part, control, value} | serial {text} | pins {on} | quit
 // Events:   loaded | frame {...Frame, realtime_factor} | error {message} | exited
 //
@@ -18,7 +18,7 @@ const TICK_MS = 33;
 const BUDGET_MS = 25;
 
 let sim: Simulation | null = null;
-let loaded: { wiring: Wiring; hex: string } | null = null;
+let loaded: { wiring: Wiring; image: string | Uint8Array; script: string | null } | null = null;
 let running = false;
 let speed = 1;
 let pins = false;
@@ -56,8 +56,10 @@ function setRunning(on: boolean) {
 function handle(cmd: Record<string, any>) {
   switch (cmd.op) {
     case 'load':
-      loaded = { wiring: cmd.wiring, hex: cmd.hex };
-      sim = new Simulation(cmd.wiring, cmd.hex);
+      // AVR: hex (Intel HEX text). RP2040: uf2_b64 plus an optional MicroPython script.
+      loaded = { wiring: cmd.wiring, image: cmd.hex ?? Buffer.from(cmd.uf2_b64, 'base64'),
+                 script: cmd.script ?? null };
+      sim = new Simulation(loaded.wiring, loaded.image, loaded.script);
       setRunning(false);
       emit('loaded', { board: sim.mcuId });
       break;
@@ -72,7 +74,7 @@ function handle(cmd: Record<string, any>) {
       break;
     case 'reset':
       if (!loaded) throw new Error('nothing loaded');
-      sim = new Simulation(loaded.wiring, loaded.hex);
+      sim = new Simulation(loaded.wiring, loaded.image, loaded.script);
       if (!running) emit('frame', sim.frame('paused', pins));
       break;
     case 'step':

@@ -49,7 +49,8 @@ class Run:
         self.waiters: list[tuple[Callable[[dict[str, Any]], bool], asyncio.Future[Any]]] = []
         self.error: str | None = None
 
-    async def start(self, wiring: dict[str, Any], hex_text: str) -> None:
+    async def start(self, wiring: dict[str, Any], load: dict[str, Any]) -> None:
+        """load: {"hex": text} for AVR, {"uf2_b64": ..., "script": ...} for RP2040."""
         node = shutil.which("node")
         if not node:
             raise RuntimeError_("node not found on PATH")
@@ -61,7 +62,7 @@ class Run:
             *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, cwd=main.parent.parent, limit=64 * 2**20)
         self.reader = asyncio.create_task(self._read())
-        await self.send({"op": "load", "wiring": wiring, "hex": hex_text})
+        await self.send({"op": "load", "wiring": wiring, **load})
         await asyncio.wait_for(self.loaded, 15)
 
     async def send(self, cmd: dict[str, Any]) -> None:

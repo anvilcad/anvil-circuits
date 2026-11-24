@@ -22,6 +22,8 @@ from .paths import home
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FILE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 FQBN = {"wokwi-arduino-uno": "arduino:avr:uno"}
+# Boards whose "firmware" is stock MicroPython plus the user's main.py
+MICROPYTHON = {"wokwi-pi-pico": "micropython-rpi-pico-1.29.0.uf2"}
 
 
 class FirmwareError(ValueError):
@@ -74,8 +76,29 @@ def write(root: Path, name: str, file: str, text: str) -> dict[str, Any]:
     return {"name": name, "file": file, "bytes": len(text.encode())}
 
 
+def _build_micropython(src: Path, name: str, board: str) -> dict[str, Any]:
+    """No compiler: check main.py's syntax with CPython (a screen, not a verdict:
+    MicroPython accepts a subset and a few extras) and point at the stock UF2."""
+    main = src / "main.py"
+    if not main.exists():
+        raise FirmwareError(f"firmware/{name}/main.py missing (MicroPython boards run main.py)")
+    uf2 = home() / "firmware" / MICROPYTHON[board]
+    if not uf2.exists():
+        raise FirmwareError(f"{uf2.name} not installed: scripts/tools.sh install firmware")
+    try:
+        compile(main.read_text(), "main.py", "exec")
+    except SyntaxError as e:
+        return {"ok": False, "log": str(e), "diagnostics": [{
+            "file": "main.py", "line": e.lineno, "col": e.offset, "severity": "ERROR",
+            "msg": e.msg}]}
+    return {"ok": True, "log": "", "diagnostics": [], "image": str(uf2), "script": "main.py",
+            "kind": "micropython"}
+
+
 def build(root: Path, name: str, board: str = "wokwi-arduino-uno") -> dict[str, Any]:
     src = _dir(root, name)
+    if board in MICROPYTHON:
+        return _build_micropython(src, name, board)
     if not (src / f"{name}.ino").exists():
         raise FirmwareError(f"firmware/{name}/{name}.ino missing (arduino-cli needs the sketch "
                             "file to match its folder)")

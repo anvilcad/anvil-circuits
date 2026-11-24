@@ -4,14 +4,16 @@
 // Electrical model: digital and ideal, like Wokwi. Every net gets a voltage
 // from (in order) a power rail, an MCU output pin, or a potentiometer wiper;
 // otherwise it floats, and an MCU input on a floating net reads its pull-up
-// (high) or low. A pressed button joins its two sides into one net. An LED is
-// lit when its anode net is more than 1.5 V above its cathode net. There is
-// no current, no resistance and no LED forward drop: analog behaviour is
-// ngspice's job (plan section 6.5).
+// (high), pull-down or low. A pressed button joins its two sides into one net.
+// An LED is lit when its anode net is more than 1.5 V above its cathode net.
+// There is no current, no resistance and no LED forward drop: analog
+// behaviour is ngspice's job (plan section 6.5).
 
-import { Uno, PINS, RAILS, PinState, FREQ } from './boards/uno.ts';
+import type { Board } from './boards/board.ts';
+import { Uno } from './boards/uno.ts';
+import { Pico } from './boards/pico.ts';
 import { SSD1306 } from './ssd1306.ts';
-import { buildNets, endpoint, Nets, type Wiring, type Part } from './wiring.ts';
+import { buildNets, Nets, type Wiring, type Part } from './wiring.ts';
 
 type Led = { id: string; on: boolean; since: number; acc: number };
 type Servo = { id: string; high: boolean; rise: number; pulseUs: number | null };
@@ -27,8 +29,23 @@ export type Frame = {
   pins?: Record<string, number>;
 };
 
+export const BOARDS: Record<string, { image: 'hex' | 'uf2' }> = {
+  'wokwi-arduino-uno': { image: 'hex' },
+  'wokwi-pi-pico': { image: 'uf2' },
+};
+
+export function makeBoard(type: string, image: string | Uint8Array): Board {
+  if (type === 'wokwi-arduino-uno') {
+    return new Uno(typeof image === 'string' ? image : Buffer.from(image).toString('latin1'));
+  }
+  if (type === 'wokwi-pi-pico') {
+    return new Pico(typeof image === 'string' ? Buffer.from(image, 'base64') : image);
+  }
+  throw new Error(`no emulator for ${type}; v1 boards: ${Object.keys(BOARDS).join(', ')}`);
+}
+
 export class Simulation {
-  mcu: Uno;
+  board: Board;
   mcuId: string;
   private wiring: Wiring;
   private parts: Map<string, Part>;
@@ -42,19 +59,23 @@ export class Simulation {
   private frameNo = 0;
   private frameStart = 0;
   private evaluating = false;
-  private rxQueue: number[] = [];
+  private script: string | null;
+  private bootLog = '';
 
-  constructor(wiring: Wiring, hex: string) {
+  // image: Intel HEX text for AVR, UF2 bytes (or base64 text) for RP2040
+  // script: MicroPython source pasted into the REPL once its first prompt appears
+  constructor(wiring: Wiring, image: string | Uint8Array, script: string | null = null) {
+    this.script = script;
     this.wiring = wiring;
     this.parts = new Map(wiring.parts.map((p) => [p.id, p]));
-    const board = wiring.board
+    const mcu = wiring.board
       ? this.parts.get(wiring.board)
-      : wiring.parts.find((p) => p.type === 'wokwi-arduino-uno');
-    if (!board || board.type !== 'wokwi-arduino-uno') {
-      throw new Error('v1 runs one wokwi-arduino-uno per diagram; none found');
+      : wiring.parts.find((p) => p.type in BOARDS);
+    if (!mcu || !(mcu.type in BOARDS)) {
+      throw new Error(`v1 runs one board per diagram (${Object.keys(BOARDS).join(', ')}); none found`);
     }
-    this.mcuId = board.id;
-    this.mcu = new Uno(hex);
+    this.mcuId = mcu.id;
+    this.board = makeBoard(mcu.type, image);
     for (const p of wiring.parts) {
       if (p.type === 'wokwi-led') this.leds.push({ id: p.id, on: false, since: 0, acc: 0 });
       if (p.type === 'wokwi-servo') this.servos.push({ id: p.id, high: false, rise: 0, pulseUs: null });
@@ -62,9 +83,19 @@ export class Simulation {
       if (p.type === 'wokwi-ssd1306') this.oleds.set(p.id, new SSD1306(Number(p.attrs?.i2cAddress ?? 0x3c)));
     }
     this.rebuild();
-    for (const port of Object.values(this.mcu.ports)) port.addListener(() => this.evaluate());
-    this.mcu.usart.onByteTransmit = (b) => { this.serialOut += String.fromCharCode(b); };
-    this.mcu.usart.onRxComplete = () => this.feedRx();
+    this.board.onPinChange(() => this.evaluate());
+    this.board.onSerial((t) => {
+      this.serialOut += t;
+      if (this.script !== null) {
+        this.bootLog = (this.bootLog + t).slice(-16);
+        if (this.bootLog.includes('>>> ')) {
+          const code = this.script;
+          this.script = null;
+          // paste mode (Ctrl-E ... Ctrl-D): no auto-indent, runs as one block
+          this.board.serialWrite([...Buffer.from(`\x05${code}\n\x04`, 'utf8')]);
+        }
+      }
+    });
     this.attachI2C();
     this.evaluate();
   }
@@ -82,32 +113,33 @@ export class Simulation {
     if (this.evaluating) return;
     this.evaluating = true;
     try {
+      const b = this.board;
       const volts = new Map<string, number>();
-      const pullup = new Set<string>();
+      const pull = new Map<string, boolean>();
       const mcu = this.mcuId;
-      for (const [pin, v] of Object.entries(RAILS)) volts.set(this.netOf(mcu, pin), v);
-      for (const pin of Object.keys(PINS)) {
-        const st = this.mcu.state(pin);
+      for (const [pin, v] of Object.entries(b.rails)) volts.set(this.netOf(mcu, pin), v);
+      for (const pin of b.pins) {
+        const m = b.mode(pin);
         const n = this.netOf(mcu, pin);
-        if (st === PinState.High && !volts.has(n)) volts.set(n, 5);
-        else if (st === PinState.Low && !volts.has(n)) volts.set(n, 0);
-        else if (st === PinState.InputPullUp) pullup.add(n);
+        if (m === 'high' && !volts.has(n)) volts.set(n, b.vcc);
+        else if (m === 'low' && !volts.has(n)) volts.set(n, 0);
+        else if (m === 'pullup') pull.set(n, true);
+        else if (m === 'pulldown' && !pull.has(n)) pull.set(n, false);
       }
       for (const [id, value] of this.pots) {
         const hi = volts.get(this.netOf(id, 'VCC')), lo = volts.get(this.netOf(id, 'GND'));
         const sig = this.netOf(id, 'SIG');
         if (hi !== undefined && lo !== undefined && !volts.has(sig)) volts.set(sig, lo + value * (hi - lo));
       }
-      // inputs back into the MCU
-      for (const pin of Object.keys(PINS)) {
-        const st = this.mcu.state(pin);
-        if (st !== PinState.Input && st !== PinState.InputPullUp) continue;
+      for (const pin of b.pins) {
+        const m = b.mode(pin);
+        if (m === 'high' || m === 'low' || m === undefined) continue;
         const n = this.netOf(mcu, pin);
         const v = volts.get(n);
-        const level = v !== undefined ? v > 2.5 : pullup.has(n);
-        this.mcu.input(pin, level, v ?? (level ? 5 : 0));
+        const level = v !== undefined ? v > b.vcc / 2 : pull.get(n) ?? false;
+        b.input(pin, level, v ?? (level ? b.vcc : 0));
       }
-      const now = this.mcu.cpu.cycles;
+      const now = b.tSim;
       for (const led of this.leds) {
         const a = volts.get(this.netOf(led.id, 'A')), c = volts.get(this.netOf(led.id, 'C'));
         const on = a !== undefined && c !== undefined && a - c > 1.5;
@@ -118,9 +150,9 @@ export class Simulation {
         }
       }
       for (const s of this.servos) {
-        const high = (volts.get(this.netOf(s.id, 'PWM')) ?? 0) > 2.5;
+        const high = (volts.get(this.netOf(s.id, 'PWM')) ?? 0) > b.vcc / 2;
         if (high && !s.high) s.rise = now;
-        if (!high && s.high) s.pulseUs = ((now - s.rise) / FREQ) * 1e6;
+        if (!high && s.high) s.pulseUs = (now - s.rise) * 1e6;
         s.high = high;
       }
     } finally {
@@ -128,27 +160,15 @@ export class Simulation {
     }
   }
 
-  // -- I2C ----------------------------------------------------------------
   private attachI2C() {
-    const twi = this.mcu.twi;
+    const i2c = this.board.i2c;
+    if (!i2c) return;
     const devs = new Map<number, SSD1306>();
     for (const [id, dev] of this.oleds) {
-      const sda = this.netOf(id, 'DATA'), scl = this.netOf(id, 'CLK');
-      // on the Uno, hardware I2C is A4 (SDA) / A5 (SCL)
-      if (sda === this.netOf(this.mcuId, 'A4') && scl === this.netOf(this.mcuId, 'A5')) devs.set(dev.addr, dev);
+      if (this.netOf(id, 'DATA') === this.netOf(this.mcuId, i2c.sda)
+          && this.netOf(id, 'CLK') === this.netOf(this.mcuId, i2c.scl)) devs.set(dev.addr, dev);
     }
-    let cur: SSD1306 | undefined;
-    twi.eventHandler = {
-      start: () => twi.completeStart(),
-      stop: () => { cur = undefined; twi.completeStop(); },
-      connectToSlave: (addr: number, write: boolean) => {
-        cur = write ? devs.get(addr) : undefined;
-        if (cur) cur.start();
-        twi.completeConnect(Boolean(cur));
-      },
-      writeByte: (b: number) => { cur?.write(b); twi.completeWrite(Boolean(cur)); },
-      readByte: () => twi.completeRead(0xff),
-    };
+    this.board.attachI2C(devs);
   }
 
   // -- inputs -------------------------------------------------------------
@@ -166,25 +186,16 @@ export class Simulation {
     this.evaluate();
   }
 
-  serialWrite(text: string) {
-    for (const ch of Buffer.from(text, 'utf8')) this.rxQueue.push(ch);
-    this.feedRx();
-  }
-
-  private feedRx() {
-    if (this.rxQueue.length && this.mcu.usart.writeByte(this.rxQueue[0])) this.rxQueue.shift();
-  }
+  serialWrite(text: string) { this.board.serialWrite([...Buffer.from(text, 'utf8')]); }
 
   // -- running and frames ---------------------------------------------------
-  get tSim() { return this.mcu.cpu.cycles / FREQ; }
+  get tSim() { return this.board.tSim; }
 
-  runFor(seconds: number) {
-    this.mcu.runTo(this.mcu.cpu.cycles + Math.round(seconds * FREQ));
-  }
+  runFor(seconds: number) { this.board.runFor(seconds); }
 
   frame(state: Frame['state'] = 'running', pins = false): Frame {
-    const now = this.mcu.cpu.cycles;
-    const span = Math.max(1, now - this.frameStart);
+    const now = this.board.tSim;
+    const span = Math.max(1e-9, now - this.frameStart);
     const leds: Record<string, number> = {};
     for (const led of this.leds) {
       const acc = led.acc + (led.on ? now - Math.max(led.since, this.frameStart) : 0);
@@ -194,7 +205,9 @@ export class Simulation {
     const servos: Record<string, number> = {};
     for (const s of this.servos) {
       // Arduino Servo library defaults: 544 us = 0 deg, 2400 us = 180 deg
-      if (s.pulseUs !== null) servos[s.id] = Math.round(Math.min(180, Math.max(0, ((s.pulseUs - 544) / (2400 - 544)) * 180)) * 10) / 10;
+      if (s.pulseUs !== null) {
+        servos[s.id] = Math.round(Math.min(180, Math.max(0, ((s.pulseUs - 544) / (2400 - 544)) * 180)) * 10) / 10;
+      }
     }
     const displays: Frame['displays'] = {};
     for (const [id, d] of this.oleds) {
@@ -203,11 +216,11 @@ export class Simulation {
       displays[id] = { w: d.w, h: d.h, format: '1bit', data_b64: Buffer.from(d.frame()).toString('base64') };
     }
     const f: Frame = {
-      frame: ++this.frameNo, t_sim: this.tSim, state, leds, servos, displays, serial: this.serialOut,
+      frame: ++this.frameNo, t_sim: now, state, leds, servos, displays, serial: this.serialOut,
     };
     if (pins) {
       f.pins = {};
-      for (const p of Object.keys(PINS)) f.pins[p] = this.mcu.state(p) === PinState.High ? 1 : 0;
+      for (const p of this.board.pins) f.pins[p] = this.board.mode(p) === 'high' ? 1 : 0;
     }
     this.serialOut = '';
     this.frameStart = now;
@@ -216,5 +229,3 @@ export class Simulation {
 
   oled(id: string) { return this.oleds.get(id); }
 }
-
-export { endpoint };

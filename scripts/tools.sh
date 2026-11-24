@@ -153,8 +153,17 @@ esp32() {
   log "esp32-host built (commit ${v:0:7})"
 }
 
+firmware() {  # stock firmware images the emulated boards boot (MicroPython for the Pico)
+  local d="$H/firmware" v="micropython-pico-$MICROPYTHON_PICO_VERSION"
+  if installed "$d" "$v"; then log "MicroPython $MICROPYTHON_PICO_VERSION (Pico) present"; return; fi
+  mkdir -p "$d"
+  fetch "$MICROPYTHON_PICO_URL" "$MICROPYTHON_PICO_SHA256" "$d/micropython-rpi-pico-$MICROPYTHON_PICO_VERSION.uf2"
+  echo "$v" > "$d/VERSION"
+  log "MicroPython $MICROPYTHON_PICO_VERSION for the Pico installed"
+}
+
 status() {
-  for c in kicad ngspice arduino esp32; do
+  for c in kicad ngspice arduino firmware esp32; do
     printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
   done
   printf 'home     %s\n' "$H"
@@ -172,7 +181,7 @@ cmd=${1:-status}; shift || true
 case $cmd in
   install|update)
     if [ $# -gt 0 ]; then for c in "$@"; do "$c"; done
-    else kicad; ngspice; arduino; esp32; fi ;;
+    else kicad; ngspice; arduino; firmware; esp32; fi ;;
   status) status ;;
   remove) remove ;;
   *) echo "usage: $0 install|update [component...] | status | remove" >&2; exit 2 ;;

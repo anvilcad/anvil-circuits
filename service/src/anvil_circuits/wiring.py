@@ -25,9 +25,10 @@ from pathlib import Path
 from typing import Any
 
 PART_TYPES = {
-    "wokwi-arduino-uno", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
+    "wokwi-arduino-uno", "wokwi-pi-pico", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
     "wokwi-servo", "wokwi-ssd1306",
 }
+BOARDS = {"wokwi-arduino-uno", "wokwi-pi-pico"}
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -94,7 +95,7 @@ class Wiring:
             elif part["id"] in taken:
                 raise WiringError(f"part id {part['id']!r} exists")
             d["parts"].append(part)
-            if part["type"] == "wokwi-arduino-uno" and not d.get("board"):
+            if part["type"] in BOARDS and not d.get("board"):
                 d["board"] = part["id"]
             out["id"] = part["id"]
         elif op == "part.move":
@@ -126,8 +127,8 @@ class Wiring:
         elif op == "attr.set":
             self._part(a["id"]).setdefault("attrs", {})[a["key"]] = a["value"]
         elif op == "board.set":
-            if self._part(a["id"])["type"] != "wokwi-arduino-uno":
-                raise WiringError("v1 boards: wokwi-arduino-uno")
+            if self._part(a["id"])["type"] not in BOARDS:
+                raise WiringError(f"v1 boards: {sorted(BOARDS)}")
             d["board"] = a["id"]
         else:
             raise WiringError(f"unknown op {op!r}")

@@ -81,3 +81,64 @@ def test_wire_build_run_expect(fixture_project, tmp_path) -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+PICO_BLINK = """from machine import Pin
+import time
+led = Pin(15, Pin.OUT)
+while True:
+    led.toggle()
+    print("t")
+    time.sleep_ms(100)
+"""
+
+
+def test_pico_micropython_run(fixture_project, tmp_path) -> None:
+    from anvil_circuits.paths import home
+    if not (home() / "firmware" / firmware.MICROPYTHON["wokwi-pi-pico"]).exists():
+        pytest.skip("MicroPython UF2 not installed")
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    proj = tmp_path / "p"
+    shutil.copytree(fixture_project("pic_programmer"), proj)
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7896))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7896", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj))
+                await call("wiring.op", name="pico", op="part.add",
+                           part={"id": "pico", "type": "wokwi-pi-pico"})
+                await call("wiring.op", name="pico", op="part.add",
+                           part={"id": "led", "type": "wokwi-led"})
+                await call("wiring.op", name="pico", op="wire.add",
+                           **{"from": "pico:GP15", "to": "led:A"})
+                await call("wiring.op", name="pico", op="wire.add",
+                           **{"from": "led:C", "to": "pico:GND.1"})
+                await call("fw.write", name="bad", file="main.py", text="while True\n  pass\n")
+                r = (await call("fw.build", name="bad", board="wokwi-pi-pico"))["result"]
+                assert not r["ok"] and r["diagnostics"][0]["line"] == 1
+                await call("fw.write", name="pblink", file="main.py", text=PICO_BLINK)
+                r = await call("sim.start", firmware="pblink", wiring="pico")
+                assert r["result"]["board"] == "pico", r
+                r = await call("sim.expect", serial="t\\r\\nt\\r\\nt", timeout_s=3)
+                assert r["result"]["passed"], r
+                r = await call("sim.expect", led={"id": "led", "min": 0.3, "max": 0.7}, timeout_s=3)
+                assert r["result"]["passed"], r
+                await call("sim.stop")
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

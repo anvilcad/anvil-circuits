@@ -25,6 +25,8 @@ for (let i = 0; i < 6; i++) PINS[`A${i}`] = { port: 'C', bit: i, adc: i };
 
 export const RAILS: Record<string, number> = { '5V': 5, '3.3V': 3.3, 'VIN': 5, 'IOREF': 5, 'GND.1': 0 };
 
+import type { Board, I2CDevice, PinMode } from './board.ts';
+
 export function loadHex(hex: string, size = 0x8000): Uint16Array {
   const prog = new Uint16Array(size / 2);
   const bytes = new Uint8Array(prog.buffer);
@@ -42,7 +44,12 @@ export function loadHex(hex: string, size = 0x8000): Uint16Array {
   return prog;
 }
 
-export class Uno {
+export class Uno implements Board {
+  readonly vcc = VCC;
+  readonly rails = RAILS;
+  readonly pins = Object.keys(PINS);
+  readonly i2c = { sda: 'A4', scl: 'A5' };
+  private rxQueue: number[] = [];
   cpu: CPU;
   ports: Record<PortName, AVRIOPort>;
   usart: AVRUSART;
@@ -76,9 +83,49 @@ export class Uno {
     }
   }
 
+  get tSim() { return this.cpu.cycles / FREQ; }
+
+  runFor(seconds: number) { this.runTo(this.cpu.cycles + Math.round(seconds * FREQ)); }
+
   state(name: string): PinState | undefined {
     const p = PINS[name];
     return p ? this.ports[p.port].pinState(p.bit) : undefined;
+  }
+
+  mode(name: string): PinMode | undefined {
+    const st = this.state(name);
+    if (st === undefined) return undefined;
+    return st === PinState.High ? 'high' : st === PinState.Low ? 'low'
+      : st === PinState.InputPullUp ? 'pullup' : 'input';
+  }
+
+  onPinChange(cb: () => void) { for (const port of Object.values(this.ports)) port.addListener(cb); }
+
+  onSerial(cb: (text: string) => void) {
+    this.usart.onByteTransmit = (b) => cb(String.fromCharCode(b));
+    this.usart.onRxComplete = () => this.feedRx();
+  }
+
+  serialWrite(bytes: number[]) { this.rxQueue.push(...bytes); this.feedRx(); }
+
+  private feedRx() {
+    if (this.rxQueue.length && this.usart.writeByte(this.rxQueue[0])) this.rxQueue.shift();
+  }
+
+  attachI2C(devs: Map<number, I2CDevice>) {
+    const twi = this.twi;
+    let cur: I2CDevice | undefined;
+    twi.eventHandler = {
+      start: () => twi.completeStart(),
+      stop: () => { cur = undefined; twi.completeStop(); },
+      connectToSlave: (addr: number, write: boolean) => {
+        cur = devs.get(addr);
+        if (cur && write) cur.start();
+        twi.completeConnect(Boolean(cur));
+      },
+      writeByte: (b: number) => { cur?.write(b); twi.completeWrite(Boolean(cur)); },
+      readByte: () => twi.completeRead(cur?.read ? cur.read() : 0xff),
+    };
   }
 
   // Drive an input pin from outside (button, sensor) and set the ADC voltage.
