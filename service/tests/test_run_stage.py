@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+
+import pytest
+from websockets.asyncio.client import connect
+
+from anvil_circuits import firmware
+from anvil_circuits.server import run
+
+BLINK = """void setup() { pinMode(13, OUTPUT); Serial.begin(115200); }
+void loop() { digitalWrite(13, HIGH); Serial.println("on"); delay(500);
+              digitalWrite(13, LOW); Serial.println("off"); delay(500); }
+"""
+BROKEN = "void setup() { pinMode(13, OUTPUT) }\nvoid loop() {}\n"
+
+
+def test_wire_build_run_expect(fixture_project, tmp_path) -> None:
+    """The whole Run stage over JSON-RPC: wire a board, write firmware, build, run, assert."""
+    try:
+        firmware.arduino_cli()
+    except firmware.FirmwareError:
+        pytest.skip("arduino-cli not installed")
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    proj = tmp_path / "p"
+    shutil.copytree(fixture_project("pic_programmer"), proj)
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7895))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7895", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == n:
+                            return r
+
+                assert "result" in await call("project.open", path=str(proj))
+                uno = (await call("wiring.op", op="part.add",
+                                  part={"type": "wokwi-arduino-uno", "x": 0, "y": 0}))["result"]["id"]
+                led = (await call("wiring.op", op="part.add",
+                                  part={"type": "wokwi-led", "x": 100, "y": 0}))["result"]["id"]
+                await call("wiring.op", op="wire.add", **{"from": f"{uno}:13", "to": f"{led}:A"})
+                w2 = (await call("wiring.op", op="wire.add",
+                                 **{"from": f"{led}:C", "to": f"{uno}:GND.1"}))["result"]["id"]
+                # undo/redo round trip on the last wire
+                await call("wiring.undo")
+                doc = (await call("wiring.get"))["result"]
+                assert [w["id"] for w in doc["wires"]] == ["w1"]
+                await call("wiring.redo")
+                doc = (await call("wiring.get"))["result"]
+                assert [w["id"] for w in doc["wires"]] == ["w1", w2] and doc["board"] == uno
+                assert (proj / "wiring" / "main.wiring.json").exists()
+
+                await call("fw.write", name="broken", file="broken.ino", text=BROKEN)
+                r = await call("fw.build", name="broken")
+                assert r["result"]["ok"] is False
+                d = r["result"]["diagnostics"]
+                assert d and d[0]["line"] == 1 and d[0]["file"] == "broken.ino", d
+
+                await call("fw.write", name="blink", file="blink.ino", text=BLINK)
+                r = await call("sim.start", firmware="blink")
+                assert r["result"]["board"] == uno, r
+                r = await call("sim.expect", serial="on\\r\\noff", timeout_s=2)
+                assert r["result"]["passed"], r
+                r = await call("sim.expect", led={"id": led, "min": 0.4, "max": 0.6}, timeout_s=3)
+                assert r["result"]["passed"], r
+                r = await call("sim.expect", serial="never printed", timeout_s=0.3)
+                assert r["result"]["passed"] is False
+                await call("sim.stop")
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

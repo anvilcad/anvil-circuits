@@ -20,7 +20,9 @@ from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
 
-from . import __version__, kicad, spice
+from . import __version__, firmware, kicad, spice
+from .runtime import Run, RuntimeError_
+from .wiring import Wiring, WiringError
 from .kicad_pcb import read_board
 from .project import Project, ProjectError
 
@@ -52,7 +54,28 @@ class Service:
             "check.drc": self.check_drc,
             "spice.run": self.spice_run,
             "spice.result": self.spice_result,
+            "wiring.list": self.wiring_list,
+            "wiring.get": self.wiring_get,
+            "wiring.op": self.wiring_op,
+            "wiring.undo": self.wiring_undo,
+            "wiring.redo": self.wiring_redo,
+            "fw.list": self.fw_list,
+            "fw.read": self.fw_read,
+            "fw.write": self.fw_write,
+            "fw.build": self.fw_build,
+            "sim.start": self.sim_start,
+            "sim.pause": self.sim_pause,
+            "sim.resume": self.sim_resume,
+            "sim.reset": self.sim_reset,
+            "sim.step": self.sim_step,
+            "sim.stop": self.sim_stop,
+            "sim.input": self.sim_input,
+            "sim.serial_write": self.sim_serial_write,
+            "sim.pins": self.sim_pins,
+            "sim.expect": self.sim_expect,
         }
+        self.wirings: dict[str, Wiring] = {}
+        self.sim: Run | None = None
         self.runs: dict[str, dict[str, Any]] = {}
         self._run_seq = 0
 
@@ -90,6 +113,10 @@ class Service:
             return _error(rid, -32000, str(e), "kicad")
         except spice.SpiceError as e:
             return _error(rid, -32000, str(e), "solver")
+        except (WiringError, firmware.FirmwareError) as e:
+            return _error(rid, -32000, str(e), "validation")
+        except RuntimeError_ as e:
+            return _error(rid, -32000, str(e), "runtime")
         except TypeError as e:  # wrong/missing params
             return _error(rid, -32602, str(e), "validation")
         except Exception as e:
@@ -224,6 +251,136 @@ class Service:
         if run_id not in self.runs:
             raise RpcError("validation", f"no run {run_id!r}")
         return {"run_id": run_id, **self.runs[run_id]}
+
+    # -- wiring (Run stage) -------------------------------------------------
+    def _wiring(self, name: str | None) -> Wiring:
+        p = self.need_project()
+        name = name or "main"
+        if name not in self.wirings:
+            self.wirings[name] = Wiring.load(p.root, name)
+        return self.wirings[name]
+
+    async def wiring_list(self) -> dict[str, Any]:
+        d = self.need_project().root / "wiring"
+        names = sorted(f.name.removesuffix(".wiring.json") for f in d.glob("*.wiring.json")) \
+            if d.is_dir() else []
+        return {"wirings": names}
+
+    async def wiring_get(self, name: str | None = None) -> dict[str, Any]:
+        return self._wiring(name).doc
+
+    async def wiring_op(self, op: str, name: str | None = None, **args: Any) -> dict[str, Any]:
+        w = self._wiring(name)
+        out = w.apply(op, **args)
+        await self.notify("wiring.changed", {"name": w.doc["name"], "revision": out["revision"]})
+        return out
+
+    async def wiring_undo(self, name: str | None = None) -> dict[str, Any]:
+        w = self._wiring(name)
+        out = w.undo()
+        await self.notify("wiring.changed", {"name": w.doc["name"], "revision": out["revision"]})
+        return out
+
+    async def wiring_redo(self, name: str | None = None) -> dict[str, Any]:
+        w = self._wiring(name)
+        out = w.redo()
+        await self.notify("wiring.changed", {"name": w.doc["name"], "revision": out["revision"]})
+        return out
+
+    # -- firmware -------------------------------------------------------------
+    async def fw_list(self) -> dict[str, Any]:
+        return {"firmware": firmware.list_all(self.need_project().root)}
+
+    async def fw_read(self, name: str, file: str) -> dict[str, Any]:
+        return {"name": name, "file": file, "text": firmware.read(self.need_project().root, name, file)}
+
+    async def fw_write(self, name: str, file: str, text: str) -> dict[str, Any]:
+        return firmware.write(self.need_project().root, name, file, text)
+
+    async def fw_build(self, name: str, board: str = "wokwi-arduino-uno") -> dict[str, Any]:
+        p = self.need_project()
+        await self.notify("fw.log", {"name": name, "text": f"building {name} for {board}\n"})
+        res = await asyncio.to_thread(firmware.build, p.root, name, board)
+        await self.notify("fw.log", {"name": name, "text": res.get("log", "")})
+        return res
+
+    # -- simulation (Run stage) --------------------------------------------
+    def _need_sim(self) -> Run:
+        if self.sim is None:
+            raise RpcError("validation", "no simulation running; call sim.start")
+        return self.sim
+
+    async def sim_start(self, firmware_name: str | None = None, wiring: str | None = None,
+                        speed: float = 1.0, build: bool = True, **kw: Any) -> dict[str, Any]:
+        """Build (if asked) and run firmware on the wiring diagram's board.
+
+        `firmware` is accepted as an alias of `firmware_name` (the app's mock uses it).
+        """
+        p = self.need_project()
+        name = firmware_name or kw.get("firmware")
+        if not name:
+            raise RpcError("validation", "sim.start needs firmware (a firmware/<name> folder)")
+        w = self._wiring(wiring)
+        if not w.doc.get("board"):
+            raise RpcError("validation", f"wiring {w.doc['name']!r} has no board part")
+        hexf = p.root / ".anvil-circuits" / "build" / name / f"{name}.ino.hex"
+        if build:
+            res = await self.fw_build(name)
+            if not res["ok"]:
+                raise RpcError("validation", "firmware build failed",
+                               {"diagnostics": res["diagnostics"]})
+        if not hexf.exists():
+            raise RpcError("validation", f"no build of {name}; call fw.build")
+        if self.sim is not None:
+            await self.sim.stop()
+        self._run_seq += 1
+        run = Run(f"sim-{self._run_seq:04d}", self.notify)
+        await run.start(w.doc, hexf.read_text())
+        await run.send({"op": "start", "speed": speed})
+        self.sim = run
+        return {"run_id": run.run_id, "board": w.doc["board"]}
+
+    async def sim_pause(self) -> dict[str, Any]:
+        await self._need_sim().send({"op": "pause"})
+        return {"ok": True}
+
+    async def sim_resume(self, speed: float | None = None) -> dict[str, Any]:
+        await self._need_sim().send({"op": "start", **({"speed": speed} if speed else {})})
+        return {"ok": True}
+
+    async def sim_reset(self) -> dict[str, Any]:
+        await self._need_sim().send({"op": "reset"})
+        return {"ok": True}
+
+    async def sim_step(self, seconds: float) -> dict[str, Any]:
+        await self._need_sim().send({"op": "step", "seconds": seconds})
+        return {"ok": True}
+
+    async def sim_stop(self) -> dict[str, Any]:
+        if self.sim is not None:
+            await self.sim.stop()
+            self.sim = None
+        return {"ok": True}
+
+    async def sim_input(self, part: str, control: str, value: Any) -> dict[str, Any]:
+        await self._need_sim().send({"op": "input", "part": part, "control": control,
+                                     "value": value})
+        return {"ok": True}
+
+    async def sim_serial_write(self, text: str) -> dict[str, Any]:
+        await self._need_sim().send({"op": "serial", "text": text})
+        return {"ok": True}
+
+    async def sim_pins(self, on: bool) -> dict[str, Any]:
+        await self._need_sim().send({"op": "pins", "on": on})
+        return {"ok": True}
+
+    async def sim_expect(self, serial: str | None = None, led: dict[str, Any] | None = None,
+                         timeout_s: float = 5.0) -> dict[str, Any]:
+        """Test assertion for agents and CI; timeout is in SIMULATED seconds."""
+        if serial is None and led is None:
+            raise RpcError("validation", "sim.expect needs serial and/or led")
+        return await self._need_sim().expect(serial, led, timeout_s)
 
     async def check_erc(self) -> dict[str, Any]:
         return await self._check("erc")

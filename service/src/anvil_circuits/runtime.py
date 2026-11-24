@@ -1,0 +1,145 @@
+"""The board runtime child process (Node, runtime/src/main.ts).
+
+circuitsd spawns one runtime per running simulation, under a memory cap,
+and talks JSON lines over its stdin/stdout (protocol in main.ts). Frames
+come back about 30 times a second and are relayed to clients as
+`sim.frame` notifications with the run id added.
+
+The runtime is a separate process for the same reason ngspice is: a firmware
+that wedges the emulator, or an emulator bug, must not stall the service.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from . import limits
+
+Notify = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+class RuntimeError_(RuntimeError):
+    """The runtime is missing or did not respond."""
+
+
+def runtime_main() -> Path:
+    env = os.environ.get("ANVIL_CIRCUITS_RUNTIME")
+    if env:
+        return Path(env)
+    # service/src/anvil_circuits/runtime.py -> repo/runtime/src/main.ts
+    return Path(__file__).resolve().parents[3] / "runtime" / "src" / "main.ts"
+
+
+class Run:
+    def __init__(self, run_id: str, notify: Notify) -> None:
+        self.run_id = run_id
+        self.notify = notify
+        self.proc: asyncio.subprocess.Process | None = None
+        self.reader: asyncio.Task[None] | None = None
+        self.loaded = asyncio.get_event_loop().create_future()
+        self.last: dict[str, Any] = {}
+        self.serial_log = ""
+        self.waiters: list[tuple[Callable[[dict[str, Any]], bool], asyncio.Future[Any]]] = []
+        self.error: str | None = None
+
+    async def start(self, wiring: dict[str, Any], hex_text: str) -> None:
+        node = shutil.which("node")
+        if not node:
+            raise RuntimeError_("node not found on PATH")
+        main = runtime_main()
+        if not main.exists():
+            raise RuntimeError_(f"runtime not found at {main}")
+        cmd = limits.capped([node, str(main)], limits.EMULATOR_MEMORY)
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, cwd=main.parent.parent, limit=64 * 2**20)
+        self.reader = asyncio.create_task(self._read())
+        await self.send({"op": "load", "wiring": wiring, "hex": hex_text})
+        await asyncio.wait_for(self.loaded, 15)
+
+    async def send(self, cmd: dict[str, Any]) -> None:
+        if not self.proc or self.proc.stdin is None or self.proc.returncode is not None:
+            raise RuntimeError_(f"run {self.run_id} is not running")
+        self.proc.stdin.write((json.dumps(cmd) + "\n").encode())
+        await self.proc.stdin.drain()
+
+    async def _read(self) -> None:
+        assert self.proc and self.proc.stdout
+        async for raw in self.proc.stdout:
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            kind = ev.pop("ev", None)
+            if kind == "loaded" and not self.loaded.done():
+                self.loaded.set_result(ev)
+            elif kind == "error":
+                self.error = ev.get("message")
+                if not self.loaded.done():
+                    self.loaded.set_exception(RuntimeError_(self.error or "load failed"))
+                await self.notify("sim.error", {"run_id": self.run_id, "message": self.error})
+            elif kind == "frame":
+                self.last = ev
+                self.serial_log = (self.serial_log + ev.get("serial", ""))[-65536:]
+                await self.notify("sim.frame", {"run_id": self.run_id, **ev})
+                for pred, fut in list(self.waiters):
+                    if not fut.done() and pred(ev):
+                        fut.set_result(ev)
+        rc = await self.proc.wait()
+        err = ""
+        if self.proc.stderr:
+            err = (await self.proc.stderr.read()).decode(errors="replace")[-2000:]
+        if not self.loaded.done():
+            self.loaded.set_exception(RuntimeError_(f"runtime exited {rc}: {err}"))
+        await self.notify("sim.frame", {"run_id": self.run_id, **self.last, "state": "halted",
+                                        "reason": f"runtime exited {rc}" + (f": {err}" if err else "")})
+        for _, fut in self.waiters:
+            if not fut.done():
+                fut.set_exception(RuntimeError_(f"runtime exited {rc}"))
+
+    async def expect(self, serial: str | None, led: dict[str, Any] | None,
+                     timeout_s: float) -> dict[str, Any]:
+        """Wait until serial output matches `serial` (regex) and/or an LED's brightness is in
+        [min, max], measured in SIMULATED seconds from now. Returns what was seen."""
+        t0 = float(self.last.get("t_sim", 0.0))
+        start_len = len(self.serial_log)
+        rx = re.compile(serial) if serial else None
+        seen = {"serial": ""}
+
+        def pred(f: dict[str, Any]) -> bool:
+            seen["serial"] = self.serial_log[start_len:]
+            ok = True
+            if rx is not None:
+                ok = ok and bool(rx.search(seen["serial"]))
+            if led is not None:
+                b = f.get("leds", {}).get(led["id"])
+                ok = ok and b is not None and led.get("min", 0) <= b <= led.get("max", 1)
+            return ok or f.get("t_sim", 0) - t0 > timeout_s
+
+        fut: asyncio.Future[Any] = asyncio.get_event_loop().create_future()
+        self.waiters.append((pred, fut))
+        try:
+            f = await fut
+        finally:
+            self.waiters = [w for w in self.waiters if w[1] is not fut]
+        matched = f.get("t_sim", 0) - t0 <= timeout_s or (
+            (rx is None or bool(rx.search(seen["serial"])))
+            and (led is None or led.get("min", 0) <= f.get("leds", {}).get(led["id"], -1)
+                 <= led.get("max", 1)))
+        return {"passed": bool(matched), "t_sim": f.get("t_sim"), "waited_s": f.get("t_sim", 0) - t0,
+                "serial": seen["serial"][-4000:], "leds": f.get("leds", {})}
+
+    async def stop(self) -> None:
+        if self.proc and self.proc.returncode is None:
+            try:
+                await self.send({"op": "quit"})
+                await asyncio.wait_for(self.proc.wait(), 3)
+            except Exception:
+                self.proc.kill()
