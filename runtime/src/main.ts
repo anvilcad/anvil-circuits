@@ -2,8 +2,8 @@
 // stdout (events). stderr is for diagnostics only.
 //
 // Commands: load {wiring, hex | uf2_b64, script?} | start {speed?} | pause | reset | step {seconds}
-//           input {part, control, value, at_s?} | serial {text} | pins {on} | quit
-// Events:   loaded | frame {...Frame, realtime_factor} | error {message} | exited
+//           input {part, control, value, at_s?} | serial {text} | pins {on} | stats | quit
+// Events:   loaded | frame {...Frame, realtime_factor} | stats {t_sim, span_s, duty} | error {message} | exited
 //
 // Pacing: a frame every 33 ms of wall time (about 30 Hz). Each tick runs
 // speed x 33 ms of simulated time, but stops after 25 ms of wall time so the
@@ -91,6 +91,10 @@ function handle(cmd: Record<string, any>) {
       break;
     case 'serial':
       sim?.serialWrite(String(cmd.text));
+      break;
+    case 'stats':
+      if (!sim) throw new Error('nothing loaded');
+      emit('stats', sim.stats());
       break;
     case 'pins':
       pins = Boolean(cmd.on);

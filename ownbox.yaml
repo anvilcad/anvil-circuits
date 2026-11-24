@@ -8,6 +8,7 @@ install:
   setup:
     linux:
       - uv sync --project service --frozen --no-dev
+      - cd runtime && npm ci --omit=dev --no-audit --no-fund
       # KiCad (extracted AppImage, checksum-verified), ngspice (built from
       # source), arduino-cli + AVR core; the ESP32 emulator build is asked
       # for on a TTY and skipped under --yes. All under $ANVIL_CIRCUITS_HOME.
@@ -16,6 +17,7 @@ install:
   update:
     linux:
       - uv sync --project service --frozen --no-dev
+      - cd runtime && npm ci --omit=dev --no-audit --no-fund
       # Reinstalls only components whose pinned version changed. User
       # projects live outside $ANVIL_CIRCUITS_HOME and are never touched.
       - scripts/tools.sh update
@@ -23,7 +25,7 @@ install:
   remove:
     linux:
       - scripts/unit.sh remove
-      - rm -rf service/.venv
+      - rm -rf service/.venv runtime/node_modules
       # Asks before deleting the tool directory on a TTY; keeps it otherwise.
       - scripts/tools.sh remove
 commands:

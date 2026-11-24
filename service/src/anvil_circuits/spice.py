@@ -172,6 +172,16 @@ def prepare(netlist: str, analyses: list[str] | None = None) -> Prepared:
             else:
                 safe.append(to_safe.setdefault(nd, f"n{len(to_safe) + 1}"))
         elements.append(Element(tok[0], kind, nodes))
+        if kind == "X":
+            # ngspice saves no terminal currents for subcircuit instances, so each
+            # terminal gets a 0 V sense source: P = sum V(terminal) * I(sense).
+            inner = []
+            for j, sn in enumerate(safe):
+                sense = f"{sn}_{tok[0].lower()}_{j}"
+                body.append(f"VSENSE_{tok[0]}_{j} {sn} {sense} DC 0")
+                inner.append(sense)
+            body.append(" ".join([tok[0], *inner, *tok[1 + n:]]))
+            continue
         body.append(" ".join([tok[0], *safe, *tok[1 + n:]]))
     head = [title, ".option savecurrents"]
     tail = list(analyses or []) + [".end"]
@@ -273,6 +283,22 @@ def device_power(plot: Plot, prepared: Prepared) -> dict[str, Any]:
         lname = e.name.lower()
         if e.kind == "A":  # XSPICE blocks are ideal: no terminal currents, no power
             ideal.append(e.name)
+            continue
+        if e.name.upper().startswith("VSENSE_"):
+            continue
+        if e.kind == "X":
+            try:
+                vs = [_v(plot, nd, prepared, n) for nd in e.nodes]
+            except KeyError as k:
+                missing[e.name] = f"no voltage for node {k}"
+                continue
+            curs = [_i(plot, f"vsense_{lname}_{j}#branch") or _i(plot, f"vsense_{lname}_{j}")
+                    for j in range(len(vs))]
+            if any(c is None for c in curs):
+                missing[e.name] = "no sense current"
+                continue
+            out[e.name] = [sum(v[k] * c[k] for v, c in zip(vs, curs))  # type: ignore[index]
+                           for k in range(n)]
             continue
         try:
             vs = [_v(plot, nd, prepared, n) for nd in e.nodes]

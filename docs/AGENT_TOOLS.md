@@ -28,8 +28,12 @@ The rules are the same as the engine's (anvil CONTRACT sections 11 and 23.2):
 | `circuits_wiring {name?}` | `wiring.get` | the diagram |
 | `circuits_fw_list` / `circuits_fw_read {name, file}` | `fw.list` / `fw.read` | sources |
 | `circuits_fw_build {name, board}` | `fw.build` | ok, diagnostics `{file, line, col, severity, msg}`, size |
-| `circuits_sim_run {firmware, wiring?, seconds, inputs?, expect?}` | `sim.start`, then `sim.input` at the given times, `sim.expect` for each expectation, `sim.stop` | serial text (last 4 kB), the final LED/servo/display state, each expectation `{passed, waited_s}`; `inputs: [{at_s, part, control, value}]` |
-| `circuits_power {source: "spice" \| "run" \| "estimate"}` | `power.table` | `{ref: {P_W, basis, window, notes}}`; basis is shown to the user |
+| `circuits_sim_run {firmware, wiring?, seconds, inputs?, expect?}` | `sim.script` (one call) | runs exactly `seconds` of SIMULATED time; `inputs: [{at_s, part, control, value}]` land at that simulated time; `expect: [{serial: regex}]` or `[{led: {id, min?, max?}, from_s?, to_s?}]` (on-time fraction over that window); returns serial (last 4 kB), final LED/servo/heater state, each expectation with `passed`, and overall `passed` |
+| `circuits_power {source: "run" \| "estimate", supplies, board_supply_net?}` | `power.table` | `{components: {ref: {P_W, basis, notes, source?}}, duty, states}`; `run` uses the pin duties of the last run (`sim.stats`), `estimate` assumes every MCU pin low. Board chips are always `basis: "estimate"` (datasheet currents, cited per number in `source`) |
+
+`sim.input` also takes `at_s` (queued, applied at that simulated time), and
+`sim.expect {led: {..., window_s}}` averages on-time over a trailing window of
+simulated time; a single ~33 ms frame reads 0 or 1 for a slow blink.
 
 Timeouts are in **simulated** seconds for `sim.expect`, because the AVR and RP2040
 cores run faster or slower than real time depending on load. The ESP32 runs in

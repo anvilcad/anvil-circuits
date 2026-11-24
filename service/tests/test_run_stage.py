@@ -242,3 +242,52 @@ void loop() { int p = digitalRead(2) == LOW; digitalWrite(13, p);
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_heater_showcase_run_to_power(tmp_path) -> None:
+    """The showcase end to end: run the firmware, then power from the measured duty."""
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[2] / "examples" / "heater"
+    try:
+        firmware.arduino_cli()
+    except firmware.FirmwareError:
+        pytest.skip("arduino-cli not installed")
+    proj = tmp_path / "heater"
+    shutil.copytree(src, proj, ignore=shutil.ignore_patterns(".anvil-circuits"))
+    w = json.loads((proj / "wiring" / "main.wiring.json").read_text())
+    w["parts"][1]["attrs"]["tau_s"] = 5  # fast plant for the test
+    (proj / "wiring" / "main.wiring.json").write_text(json.dumps(w))
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7899))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7899", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 300))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj / "heater.kicad_pro"))
+                r = (await call("sim.script", firmware="heater", seconds=30,
+                                expect=[{"serial": "T=5[89]\\.\\d duty=\\d+\\r\\n$"}]))["result"]
+                assert r["passed"], r["serial"][-300:]
+                t = (await call("power.table", source="run", supplies={"+12V": 12},
+                                board_supply_net="+12V"))["result"]
+                c = t["components"]
+                d9 = t["duty"]["9"]
+                assert 0.3 < d9 < 0.7, d9
+                assert abs(c["R5"]["P_W"] - d9 * 3.06) < 0.05, (c["R5"], d9)
+                assert c["Q1"]["P_W"] < 0.005 and c["R5"]["basis"] == "run"
+                assert 0.28 < c["A1/LM1117IMPX-5.0"]["P_W"] < 0.33
+                assert c["A1/ATmega328P"]["basis"] == "estimate"
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

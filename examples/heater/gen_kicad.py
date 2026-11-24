@@ -109,6 +109,18 @@ def symbol_text(lib_id: str) -> str:
 
 # -- the circuit ---------------------------------------------------------------
 
+# SPICE fields per ref (KiCad's Sim.* properties). The Nano and the screw
+# terminal are excluded from simulation: anvil-circuits replaces them with
+# sources (the MCU pins from the firmware run, 12 V on the terminal's net).
+SIM: dict[str, dict[str, str]] = {
+    "A1": {"exclude": "yes"},
+    "J1": {"exclude": "yes"},
+    "Q1": {"Sim.Library": "IRLZ44N.lib", "Sim.Name": "IRLZ44N", "Sim.Device": "SUBCKT",
+           "Sim.Pins": "1=G 2=D 3=S"},
+    "TH1": {"Sim.Device": "R", "Sim.Params": "r=10k", "Sim.Pins": "1=+ 2=-"},
+    "D1": {"Sim.Device": "D", "Sim.Params": "is=1e-20 n=1.7 rs=10", "Sim.Pins": "1=K 2=A"},
+}
+
 # ref, lib_id, value, footprint, (x, y, angle), {pin number: net}
 PARTS = [
     ("A1", "MCU_Module:Arduino_Nano_v3.x", "Arduino_Nano_v3.x", "Module:Arduino_Nano",
@@ -122,7 +134,7 @@ PARTS = [
      (172.72, 116.84, 0), {"1": "GATE", "2": "GND"}),
     ("Q1", "Transistor_FET:IRLZ44N", "IRLZ44N", "Package_TO_SOT_THT:TO-220-3_Vertical",
      (190.5, 101.6, 0), {"1": "GATE", "2": "HEAT", "3": "GND"}),
-    ("R5", "Device:R", "47 5W", "Resistor_THT:R_Axial_Power_L25.0mm_W6.4mm_P30.48mm",
+    ("R5", "Device:R", "47", "Resistor_THT:R_Axial_Power_L25.0mm_W6.4mm_P30.48mm",
      (195.58, 76.2, 0), {"1": "+12V", "2": "HEAT"}),
     ("TH1", "Device:Thermistor_NTC", "10k B3950",
      "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal",
@@ -161,10 +173,14 @@ def wire(a: tuple[float, float], b: tuple[float, float], k: str) -> str:
 def symbol_instance(ref: str, lib_id: str, value: str, fp: str, at: tuple[float, float, float],
                     pins: list[str], unit: int = 1) -> str:
     x, y, a = at
+    sim = SIM.get(ref, {})
+    desc = "5 W heater element" if ref == "R5" else ""
     props = [("Reference", ref, 0, -5.08), ("Value", value, 0, 5.08), ("Footprint", fp, 0, 0),
-             ("Datasheet", "~", 0, 0), ("Description", "", 0, 0)]
+             ("Datasheet", "~", 0, 0), ("Description", desc, 0, 0)]
+    props += [(k, v, 0, 0) for k, v in sim.items() if k.startswith("Sim.")]
+    excl = sim.get("exclude", "no")
     out = [f'\t(symbol\n\t\t(lib_id {q(lib_id)})\n\t\t(at {x:g} {y:g} {a:g})\n\t\t(unit {unit})\n'
-           f'\t\t(exclude_from_sim no)\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(dnp no)\n'
+           f'\t\t(exclude_from_sim {excl})\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(dnp no)\n'
            f'\t\t(uuid {q(uid("sym", ref))})\n']
     for i, (k, v, dx, dy) in enumerate(props):
         hide = "\n\t\t\t(hide yes)" if i >= 2 else ""

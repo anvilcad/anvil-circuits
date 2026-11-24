@@ -25,10 +25,12 @@ from pathlib import Path
 from typing import Any
 
 PART_TYPES = {
-    "wokwi-arduino-uno", "wokwi-pi-pico", "wokwi-esp32-devkit", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
-    "wokwi-servo", "wokwi-ssd1306",
+    "wokwi-arduino-uno", "wokwi-arduino-nano", "wokwi-pi-pico", "wokwi-esp32-devkit", "wokwi-led", "wokwi-pushbutton", "wokwi-potentiometer",
+    "wokwi-servo", "wokwi-ssd1306", "wokwi-ntc-temperature-sensor",
+    # ours, not a wokwi-element: MOSFET + heater element with a first-order thermal model
+    "anvil-heater",
 }
-BOARDS = {"wokwi-arduino-uno", "wokwi-pi-pico", "wokwi-esp32-devkit"}
+BOARDS = {"wokwi-arduino-uno", "wokwi-arduino-nano", "wokwi-pi-pico", "wokwi-esp32-devkit"}
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 

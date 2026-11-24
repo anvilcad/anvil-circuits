@@ -142,3 +142,44 @@ test('inputs scheduled at a simulated time land exactly then', () => {
   s.runFor(0.2); const g = s.frame();          // 0.4..0.6 s: released at 0.5
   assert.ok(Math.abs(g.leds.led - 0.5) < 0.02, `led ${g.leds.led}`);
 });
+
+test('pin duty: PWM at analogWrite(64) reads about 25 % high', () => {
+  const w: Wiring = {
+    parts: [uno, { id: 'pot', type: 'wokwi-potentiometer', attrs: { value: 0.25 } }],
+    wires: [{ id: 'a', from: 'pot:VCC', to: 'uno:5V' }, { id: 'b', from: 'pot:GND', to: 'uno:GND.1' },
+            { id: 'c', from: 'pot:SIG', to: 'uno:A0' }],
+  };
+  const s = new Simulation(w, hex('pot'));
+  s.runFor(1.0);
+  const st = s.stats();
+  assert.ok(Math.abs(st.duty['9'] - 0.25) < 0.02, `duty ${st.duty['9']}`);
+  assert.ok(!('13' in st.duty));
+});
+
+test('closed loop: PI firmware holds the heater module at 60 C through the NTC', () => {
+  const w: Wiring = {
+    parts: [{ id: 'nano', type: 'wokwi-arduino-nano' },
+      { id: 'heat', type: 'anvil-heater', attrs: { power_W: 3.06, r_th_K_per_W: 25, tau_s: 5, ambient_C: 25 } },
+      { id: 'ntc', type: 'wokwi-ntc-temperature-sensor', attrs: { thermal: 'heat' } },
+      { id: 'led', type: 'wokwi-led' }],
+    wires: [
+      { id: 'a', from: 'nano:9', to: 'heat:IN' }, { id: 'b', from: 'heat:GND', to: 'nano:GND.1' },
+      { id: 'c', from: 'ntc:VCC', to: 'nano:5V' }, { id: 'd', from: 'ntc:GND', to: 'nano:GND.2' },
+      { id: 'e', from: 'ntc:OUT', to: 'nano:A0' },
+      { id: 'f', from: 'nano:13', to: 'led:A' }, { id: 'g', from: 'led:C', to: 'nano:GND.1' }],
+  };
+  const s = new Simulation(w, hex('heater'));
+  s.runFor(30);                      // 6 time constants
+  s.frame();
+  const before = s.stats();
+  s.runFor(5);
+  const f = s.frame();
+  const T = f.heaters!.heat.T_C;
+  assert.ok(Math.abs(T - 60) < 1.5, `held at ${T} C`);
+  // steady state: duty x 3.06 W x 25 K/W = 35 K
+  const temps = [...f.serial.matchAll(/T=([\d.]+)/g)].map((m) => Number(m[1]));
+  assert.ok(temps.length >= 4 && temps.every((t) => Math.abs(t - 60) < 2), `firmware read ${temps}`);
+  const d9 = s.stats().duty['9'];
+  assert.ok(Math.abs(d9 - 35 / (3.06 * 25)) < 0.06, `duty ${d9} vs ${35 / 76.5}`);
+  assert.ok(before.t_sim < s.tSim);
+});

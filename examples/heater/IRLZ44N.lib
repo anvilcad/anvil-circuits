@@ -1,0 +1,10 @@
+* IRLZ44N, ngspice VDMOS, fitted by anvil-circuits (2026-11-24) -- NOT a vendor model.
+* Fitted to the Infineon datasheet (Rev 2.1, 2026-08-12): RDS(on) 25 mOhm max at
+* VGS = 5 V; VGS(th) 1.0-2.0 V. Linear-region resistance here is
+* 1/(Kp*(Vgs-Vto)) + Rd + Rs = 1/(60*3.4) + 0.012 + 0.005 = 22 mOhm at 5 V.
+* Capacitances are rough; good for DC/PWM power at low frequency, not for
+* switching-loss work.
+.subckt IRLZ44N D G S
+M1 D G S S IRLZ44N_VD
+.model IRLZ44N_VD VDMOS(Vto=1.6 Kp=60 Rd=0.012 Rs=0.005 Cgdmax=1.5n Cgdmin=0.1n Cgs=1.7n Cjo=1n Is=1e-12 Rb=0.01)
+.ends

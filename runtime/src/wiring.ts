@@ -33,6 +33,8 @@ export const key = (e: Endpoint) => `${e.part}:${e.pin}`;
 // pushbutton's two legs per side). Joined before wires are applied.
 export const INTERNAL: Record<string, string[][]> = {
   'wokwi-arduino-uno': [['GND.1', 'GND.2', 'GND.3'], ['A4', 'A4.2'], ['A5', 'A5.2']],
+  'wokwi-arduino-nano': [['GND.1', 'GND.2', 'GND.3'], ['5V', '5V.2'], ['11', '11.2'], ['12', '12.2'],
+    ['13', '13.2'], ['RESET', 'RESET.2', 'RESET.3']],
   'wokwi-pushbutton': [['1.l', '1.r'], ['2.l', '2.r']],
 };
 

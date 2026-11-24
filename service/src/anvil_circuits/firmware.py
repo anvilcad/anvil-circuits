@@ -21,7 +21,7 @@ from .paths import home
 
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FILE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
-FQBN = {"wokwi-arduino-uno": "arduino:avr:uno"}
+FQBN = {"wokwi-arduino-uno": "arduino:avr:uno", "wokwi-arduino-nano": "arduino:avr:nano"}
 # Boards whose "firmware" is stock MicroPython plus the user's main.py
 MICROPYTHON = {"wokwi-pi-pico": "micropython-rpi-pico-1.29.0.uf2",
                "wokwi-esp32-devkit": "micropython-esp32-1.29.0.bin"}

@@ -48,6 +48,7 @@ class Run:
         self.serial_log = ""
         self.waiters: list[tuple[Callable[[dict[str, Any]], bool], asyncio.Future[Any]]] = []
         self.error: str | None = None
+        self.stats_fut: asyncio.Future[Any] | None = None
 
     async def start(self, wiring: dict[str, Any], load: dict[str, Any]) -> None:
         """load: {"hex": text} for AVR, {"uf2_b64": ..., "script": ...} for RP2040."""
@@ -86,6 +87,9 @@ class Run:
                 if not self.loaded.done():
                     self.loaded.set_exception(RuntimeError_(self.error or "load failed"))
                 await self.notify("sim.error", {"run_id": self.run_id, "message": self.error})
+            elif kind == "stats":
+                if self.stats_fut is not None and not self.stats_fut.done():
+                    self.stats_fut.set_result(ev)
             elif kind == "frame":
                 self.last = ev
                 self.serial_log = (self.serial_log + ev.get("serial", ""))[-65536:]
@@ -175,6 +179,12 @@ class Run:
         finally:
             self.waiters = [w for w in self.waiters if w[1] is not fut]
         return {"last": last, "frames": frames}
+
+    async def stats(self) -> dict[str, Any]:
+        """Pin duties since the start of the run: {t_sim, span_s, duty: {pin: fraction}}."""
+        self.stats_fut = asyncio.get_event_loop().create_future()
+        await self.send({"op": "stats"})
+        return await asyncio.wait_for(self.stats_fut, 10)
 
     async def stop(self) -> None:
         if self.proc and self.proc.returncode is None:

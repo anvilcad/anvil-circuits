@@ -22,7 +22,7 @@ from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
 
-from . import __version__, firmware, kicad, spice
+from . import __version__, firmware, kicad, power, spice
 from .runtime import Run, RuntimeError_
 from .wiring import Wiring, WiringError
 from .kicad_pcb import read_board
@@ -76,9 +76,12 @@ class Service:
             "sim.pins": self.sim_pins,
             "sim.expect": self.sim_expect,
             "sim.script": self.sim_script,
+            "sim.stats": self.sim_stats,
+            "power.table": self.power_table,
         }
         self.wirings: dict[str, Wiring] = {}
         self.sim: Run | None = None
+        self.last_stats: dict[str, Any] | None = None  # pin duties of the last run
         self.runs: dict[str, dict[str, Any]] = {}
         self._run_seq = 0
 
@@ -368,8 +371,17 @@ class Service:
         await self._need_sim().send({"op": "step", "seconds": seconds})
         return {"ok": True}
 
+    async def sim_stats(self) -> dict[str, Any]:
+        st = await self._need_sim().stats()
+        self.last_stats = {**st, "run_id": self._need_sim().run_id}
+        return self.last_stats
+
     async def sim_stop(self) -> dict[str, Any]:
         if self.sim is not None:
+            try:
+                await self.sim_stats()
+            except Exception:  # a crashed runtime has no stats; the run is still stopped
+                pass
             await self.sim.stop()
             self.sim = None
         return {"ok": True}
@@ -444,6 +456,38 @@ class Service:
         if serial is None and led is None:
             raise RpcError("validation", "sim.expect needs serial and/or led")
         return await self._need_sim().expect(serial, led, timeout_s)
+
+    async def power_table(self, source: str = "run", supplies: dict[str, float] | None = None,
+                          board_supply_net: str | None = None,
+                          duty: dict[str, float] | None = None) -> dict[str, Any]:
+        """Power per component, each with its basis.
+
+        source "run": circuit power weighted by the pin duties of the last firmware run
+        (or `duty` given explicitly) plus the board from datasheet estimates.
+        source "estimate": the same with every MCU pin low (no run needed).
+        supplies: external supply nets, e.g. {"+12V": 12}; board_supply_net: which of
+        them feeds the MCU board's regulator (VIN).
+        """
+        p = self.need_project()
+        if source not in ("run", "estimate"):
+            raise RpcError("validation", "source must be 'run' or 'estimate' (spice power "
+                                         "comes with spice.result)")
+        if source == "run" and duty is None:
+            if self.sim is not None:
+                await self.sim_stats()
+            if self.last_stats is None:
+                raise RpcError("validation", "no firmware run yet: run sim.start/sim.script, "
+                                             "or pass duty")
+            duty = self.last_stats["duty"]
+        try:
+            res = await asyncio.to_thread(power.table, p, duty if source == "run" else {},
+                                          supplies or {}, board_supply_net)
+        except power.PowerError as e:
+            raise RpcError("validation", str(e)) from None
+        res["source"] = source
+        if source == "run" and self.last_stats:
+            res["run"] = {k: self.last_stats.get(k) for k in ("run_id", "t_sim", "span_s")}
+        return res
 
     async def check_erc(self) -> dict[str, Any]:
         return await self._check("erc")

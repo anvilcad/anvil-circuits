@@ -1,0 +1,54 @@
+{
+  "_about": "Supply currents used for basis=estimate board power. Every number carries its source. Collected 2026-11-24 from the cited PDFs (research subagent, checked by anvil-circuits-13). 'measured' marks third-party bench measurements, 'computed' marks our own arithmetic.",
+  "sources": {
+    "atmega328p": "Microchip DS40002061A (Rev. A, 10/2018), Table 29-8, pp. 311-312, https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf",
+    "gammon": "Nick Gammon, 'Power saving techniques for microprocessors', 2012-01-13, https://www.gammon.com.au/power (bench measurement, not a manufacturer figure)",
+    "atmega16u2": "Microchip ATmega8U2/16U2/32U2 datasheet 7799E-09/2012, DC characteristics pp. 264-265, https://ww1.microchip.com/downloads/en/DeviceDoc/doc7799.pdf",
+    "ncp1117": "onsemi NCP1117/D Rev. 31 (Aug 2021), electrical characteristics p. 4, https://www.onsemi.com/pdf/datasheet/ncp1117-d.pdf",
+    "lm1117": "TI SNOS412Q, sections 7.5-7.6, https://www.ti.com/lit/ds/symlink/lm1117.pdf",
+    "ft232r": "FTDI FT232R datasheet v1.04 (2005), Table 6 section 6.2 (SparkFun mirror; FTDI's site refused the fetch), https://cdn.sparkfun.com/assets/2/5/b/9/e/FT232R_v104.pdf",
+    "uno_sch": "Arduino Uno Rev3 schematic A000066, https://docs.arduino.cc/resources/schematics/A000066-schematics.pdf",
+    "nano_sch": "Arduino Nano V3.3 schematic A000005, https://docs.arduino.cc/resources/schematics/A000005-schematics.pdf",
+    "pico_ds": "Raspberry Pi Pico datasheet, Release 22, Table 3 p. 15, https://datasheets.raspberrypi.com/pico/pico-datasheet.pdf",
+    "esp32_ds": "Espressif ESP32 Series Datasheet v5.3 (2026.07), Table 4-2 p. 30, https://documentation.espressif.com/esp32_datasheet_en.pdf",
+    "ams1117": "Advanced Monolithic Systems AMS1117 ds1117, electrical characteristics, http://www.advanced-monolithic.com/pdf/ds1117.pdf",
+    "devkitc_sch": "Espressif ESP32-DevKitC V4 schematic 2018-06-07, https://dl.espressif.com/dl/schematics/esp32_devkitc_v4-sch-20180607a.pdf"
+  },
+  "boards": {
+    "wokwi-arduino-uno": {
+      "logic_V": 5.0,
+      "mcu": {"ref": "ATmega328P", "active_mA": 15.15, "basis": "measured", "source": "gammon", "note": "bare chip, empty sketch, 16 MHz crystal; the datasheet gives only 8 MHz/5 V: 5.2 typ, 9 max mA (atmega328p). Arduino delay() busy-waits, so firmware is active, not idle."},
+      "parts": [
+        {"ref": "ATmega16U2", "rail": "5V", "mA": 13.5, "basis": "datasheet typ, 16 MHz 5 V", "source": "atmega16u2"},
+        {"ref": "ON LED", "rail": "5V", "mA": 6.0, "basis": "computed: green LED from 5 V through 2 x 1 k in parallel (uno_sch); the parallel reading is unverified", "source": "uno_sch"}
+      ],
+      "regulator": {"ref": "NCP1117ST50T3G", "out_V": 5.0, "iq_mA": 6.0, "dropout_V": 1.0, "source": "ncp1117"},
+      "check": {"whole_board_mA": 49, "basis": "measured, 5 V on the 5V pin, empty sketch", "source": "gammon"}
+    },
+    "wokwi-arduino-nano": {
+      "logic_V": 5.0,
+      "mcu": {"ref": "ATmega328P", "active_mA": 15.15, "basis": "measured", "source": "gammon", "note": "same chip as the Uno"},
+      "parts": [
+        {"ref": "FT232RL", "rail": "5V", "mA": 15.0, "basis": "datasheet typ, normal operation", "source": "ft232r"},
+        {"ref": "PWR LED", "rail": "5V", "mA": 3.0, "basis": "computed: green LED (~2 V) from 5 V through 1 k (nano_sch)", "source": "nano_sch"}
+      ],
+      "regulator": {"ref": "LM1117IMPX-5.0", "out_V": 5.0, "iq_mA": 5.0, "dropout_V": 1.1, "source": "lm1117"}
+    },
+    "wokwi-pi-pico": {
+      "logic_V": 3.3,
+      "mcu": {"ref": "RP2040 (whole Pico board)", "active_mA": 9.9, "basis": "datasheet, mean of 3 boards, BOOTSEL with USB active at VBUS 5 V, 25 C: a LOWER BOUND for running firmware; the datasheet gives a CPU-busy curve only as a graph", "source": "pico_ds", "lower_bound": true},
+      "parts": [],
+      "regulator": null,
+      "supply_V": 5.0
+    },
+    "wokwi-esp32-devkit": {
+      "logic_V": 3.3,
+      "mcu": {"ref": "ESP32 (radio off)", "active_mA": 49.0, "range_mA": [30.0, 68.0], "basis": "datasheet range for modem-sleep at 240 MHz dual-core (radio off); midpoint used", "source": "esp32_ds"},
+      "parts": [
+        {"ref": "power LED", "rail": "3V3", "mA": 0.65, "basis": "computed: red LED (~2 V) from 3.3 V through 2 k (devkitc_sch)", "source": "devkitc_sch"}
+      ],
+      "regulator": {"ref": "AMS1117-3.3", "out_V": 3.3, "iq_mA": 5.0, "dropout_V": 1.1, "source": "ams1117"},
+      "gaps": "CP2102N USB bridge current not found in a manufacturer document; not counted"
+    }
+  }
+}

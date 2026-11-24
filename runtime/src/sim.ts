@@ -20,12 +20,23 @@ import { buildNets, Nets, type Wiring, type Part } from './wiring.ts';
 type Led = { id: string; on: boolean; since: number; acc: number };
 type Servo = { id: string; high: boolean; rise: number; pulseUs: number | null };
 
+// MOSFET + heater element as one Run-stage part, with a first-order thermal
+// model: C dT/dt = P_on * on - (T - T_amb) / R_th, tau = R_th * C. Integrated
+// exactly between events (the input is piecewise constant). This is a live
+// stand-in for the board in the Run stage; anvil's FEM study is the real model.
+type Heater = { id: string; on: boolean; T: number; t: number; P: number; Rth: number; tau: number;
+                Ta: number; onAcc: number };
+// 10 k NTC (B = 3950) on a divider with a fixed 10 k to GND, like the
+// showcase schematic: OUT = VCC * 10k / (10k + R_ntc(T)).
+type Ntc = { id: string; T: number; thermal: string | null; beta: number; r25: number; rFixed: number };
+
 export type Frame = {
   frame: number;
   t_sim: number;
   state: 'running' | 'paused' | 'halted' | 'crashed';
   leds: Record<string, number>;
   servos: Record<string, number>;
+  heaters?: Record<string, { T_C: number; on: boolean }>;
   displays: Record<string, { w: number; h: number; format: '1bit'; data_b64: string }>;
   serial: string;
   pins?: Record<string, number>;
@@ -33,6 +44,7 @@ export type Frame = {
 
 export const BOARDS: Record<string, { image: 'hex' | 'uf2' | 'bin' }> = {
   'wokwi-arduino-uno': { image: 'hex' },
+  'wokwi-arduino-nano': { image: 'hex' },   // same ATmega328P and pin names as the Uno
   'wokwi-pi-pico': { image: 'uf2' },
   'wokwi-esp32-devkit': { image: 'bin' },
 };
@@ -43,7 +55,7 @@ function acHome() {
 }
 
 export function makeBoard(type: string, image: string | Uint8Array): Board {
-  if (type === 'wokwi-arduino-uno') {
+  if (type === 'wokwi-arduino-uno' || type === 'wokwi-arduino-nano') {
     return new Uno(typeof image === 'string' ? image : Buffer.from(image).toString('latin1'));
   }
   if (type === 'wokwi-pi-pico') {
@@ -69,6 +81,8 @@ export class Simulation {
   private leds: Led[] = [];
   private servos: Servo[] = [];
   private oleds = new Map<string, SSD1306>();
+  private heaters: Heater[] = [];
+  private ntcs: Ntc[] = [];
   private serialOut = '';
   private frameNo = 0;
   private frameStart = 0;
@@ -76,6 +90,9 @@ export class Simulation {
   private script: string | null;
   // inputs queued for a simulated time: [at_s, part, control, value], sorted by at_s
   private timed: [number, string, string, unknown][] = [];
+  // per MCU pin: fraction of time driven high since start (for power from duty)
+  private pinHigh = new Map<string, { high: boolean; since: number; acc: number }>();
+  private t0 = 0;
   private bootLog = '';
 
   // image: Intel HEX text for AVR, UF2 bytes (or base64 text) for RP2040
@@ -97,6 +114,17 @@ export class Simulation {
       if (p.type === 'wokwi-servo') this.servos.push({ id: p.id, high: false, rise: 0, pulseUs: null });
       if (p.type === 'wokwi-potentiometer') this.pots.set(p.id, Number(p.attrs?.value ?? 0.5));
       if (p.type === 'wokwi-ssd1306') this.oleds.set(p.id, new SSD1306(Number(p.attrs?.i2cAddress ?? 0x3c)));
+      if (p.type === 'anvil-heater') {
+        const a = p.attrs ?? {};
+        const Ta = Number(a.ambient_C ?? 25);
+        this.heaters.push({ id: p.id, on: false, T: Number(a.initial_C ?? Ta), t: 0, P: Number(a.power_W ?? 3),
+          Rth: Number(a.r_th_K_per_W ?? 25), tau: Number(a.tau_s ?? 60), Ta, onAcc: 0 });
+      }
+      if (p.type === 'wokwi-ntc-temperature-sensor') {
+        const a = p.attrs ?? {};
+        this.ntcs.push({ id: p.id, T: Number(a.temperature ?? 25), thermal: a.thermal ? String(a.thermal) : null,
+          beta: Number(a.beta ?? 3950), r25: Number(a.r25 ?? 10000), rFixed: Number(a.r_fixed ?? 10000) });
+      }
     }
     this.rebuild();
     this.board.onPinChange(() => this.evaluate());
@@ -142,6 +170,16 @@ export class Simulation {
         else if (m === 'pullup') pull.set(n, true);
         else if (m === 'pulldown' && !pull.has(n)) pull.set(n, false);
       }
+      this.advanceHeaters(b.tSim);
+      for (const n of this.ntcs) {
+        const vcc = volts.get(this.netOf(n.id, 'VCC')), gnd = volts.get(this.netOf(n.id, 'GND'));
+        const out = this.netOf(n.id, 'OUT');
+        if (vcc === undefined || gnd === undefined || volts.has(out)) continue;
+        const h = n.thermal ? this.heaters.find((x) => x.id === n.thermal) : undefined;
+        const T = (h ? h.T : n.T) + 273.15;
+        const r = n.r25 * Math.exp(n.beta * (1 / T - 1 / 298.15));
+        volts.set(out, gnd + (vcc - gnd) * n.rFixed / (n.rFixed + r));
+      }
       for (const [id, value] of this.pots) {
         const hi = volts.get(this.netOf(id, 'VCC')), lo = volts.get(this.netOf(id, 'GND'));
         const sig = this.netOf(id, 'SIG');
@@ -158,6 +196,16 @@ export class Simulation {
         b.input(pin, level, v ?? (level ? b.vcc : 0));
       }
       const now = b.tSim;
+      for (const pin of b.pins) {
+        const high = b.mode(pin) === 'high';
+        let st = this.pinHigh.get(pin);
+        if (!st) { st = { high: false, since: now, acc: 0 }; this.pinHigh.set(pin, st); }
+        if (high !== st.high) {
+          if (st.high) st.acc += now - st.since;
+          st.high = high;
+          st.since = now;
+        }
+      }
       for (const led of this.leds) {
         const a = volts.get(this.netOf(led.id, 'A')), c = volts.get(this.netOf(led.id, 'C'));
         const on = a !== undefined && c !== undefined && a - c > 1.5;
@@ -167,6 +215,10 @@ export class Simulation {
           led.since = now;
         }
       }
+      for (const h of this.heaters) {
+        h.on = (volts.get(this.netOf(h.id, 'IN')) ?? 0) > b.vcc / 2
+          && volts.get(this.netOf(h.id, 'GND')) === 0;
+      }
       for (const s of this.servos) {
         const high = (volts.get(this.netOf(s.id, 'PWM')) ?? 0) > b.vcc / 2;
         if (high && !s.high) s.rise = now;
@@ -175,6 +227,17 @@ export class Simulation {
       }
     } finally {
       this.evaluating = false;
+    }
+  }
+
+  private advanceHeaters(now: number) {
+    for (const h of this.heaters) {
+      const dt = now - h.t;
+      if (dt <= 0) continue;
+      const Tinf = h.Ta + (h.on ? h.P * h.Rth : 0);
+      h.T = Tinf + (h.T - Tinf) * Math.exp(-dt / h.tau);
+      if (h.on) h.onAcc += dt;
+      h.t = now;
     }
   }
 
@@ -196,6 +259,9 @@ export class Simulation {
     if (p.type === 'wokwi-pushbutton' && control === 'pressed') {
       if (value) this.pressed.add(part); else this.pressed.delete(part);
       this.rebuild();
+    } else if (p.type === 'wokwi-ntc-temperature-sensor' && control === 'temperature') {
+      const n = this.ntcs.find((x) => x.id === part)!;
+      n.T = Number(value);
     } else if (p.type === 'wokwi-potentiometer' && control === 'value') {
       this.pots.set(part, Math.min(1, Math.max(0, Number(value))));
     } else {
@@ -227,9 +293,12 @@ export class Simulation {
   runFor(seconds: number) {
     const end = this.tSim + seconds;
     while (this.tSim < end - 1e-12) {
-      const next = this.timed.length ? Math.min(this.timed[0][0], end) : end;
+      let next = this.timed.length ? Math.min(this.timed[0][0], end) : end;
+      // thermal parts change between pin edges; re-evaluate every 10 ms of sim time
+      if (this.heaters.length || this.ntcs.length) next = Math.min(next, this.tSim + 0.01);
       this.board.runFor(Math.max(0, next - this.tSim));
       this.applyDue();
+      if (this.heaters.length || this.ntcs.length) this.evaluate();
     }
   }
 
@@ -260,9 +329,14 @@ export class Simulation {
       d.dirty = false;
       displays[id] = { w: d.w, h: d.h, format: '1bit', data_b64: Buffer.from(d.frame()).toString('base64') };
     }
+    this.advanceHeaters(now);
     const f: Frame = {
       frame: ++this.frameNo, t_sim: now, state, leds, servos, displays, serial: this.serialOut,
     };
+    if (this.heaters.length) {
+      f.heaters = {};
+      for (const h of this.heaters) f.heaters[h.id] = { T_C: Math.round(h.T * 100) / 100, on: h.on };
+    }
     if (pins) {
       f.pins = {};
       for (const p of this.board.pins) f.pins[p] = this.board.mode(p) === 'high' ? 1 : 0;
@@ -273,4 +347,17 @@ export class Simulation {
   }
 
   oled(id: string) { return this.oleds.get(id); }
+
+  // Fraction of simulated time each MCU pin was driven high since `since_s`
+  // (default: the start). Pins never driven high are left out.
+  stats(sinceS = 0) {
+    const now = this.board.tSim;
+    const span = Math.max(1e-9, now - Math.max(sinceS, this.t0));
+    const duty: Record<string, number> = {};
+    for (const [pin, st] of this.pinHigh) {
+      const d = (st.acc + (st.high ? now - st.since : 0)) / span;
+      if (d > 0) duty[pin] = Math.round(Math.min(1, d) * 10000) / 10000;
+    }
+    return { t_sim: now, span_s: span, duty, board: this.mcuId };
+  }
 }
