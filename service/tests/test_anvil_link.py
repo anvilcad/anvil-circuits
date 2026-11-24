@@ -1,7 +1,7 @@
 """Board -> anvil parts, power -> heat, temperatures back, against a real engine.
 
-Needs an anvil engine with link support (contract section 40, engine 76c6516 or
-later) at $ANVIL_CIRCUITS_TEST_ENGINE, e.g. ws://127.0.0.1:7978, started from a
+Needs an anvil engine with link support and max(field, part) in study equations
+(contract sections 40 and 50, engine 520afaa or later) at $ANVIL_CIRCUITS_TEST_ENGINE, e.g. ws://127.0.0.1:7978, started from a
 pinned copy of anvil, never the shared one: the test calls project.new on it.
 """
 
@@ -106,6 +106,8 @@ def test_push_solve_temperatures(tmp_path) -> None:
             # warmed through the board, the MOSFET (0.6 mW) stays near ambient
             assert c["R5"]["T_mean_C"] > c["TH1"]["T_mean_C"] > c["Q1"]["T_mean_C"] > 25
             assert c["TH1"]["T_mean_C"] > 30, "no heat reached the NTC through the board"
+            for ref in ("R5", "TH1", "Q1", "A1"):
+                assert c[ref]["T_max_C"] >= c[ref]["T_mean_C"], (ref, c[ref])
             assert t["run_stage"]["value"] > 0
         finally:
             srv.cancel()

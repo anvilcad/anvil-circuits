@@ -345,8 +345,8 @@ the link record show. It is a screen for "will this regulator cook", not a verdi
    `link.temperatures`, and stale marking on a KiCad save. End-to-end test on the heater
    showcase against a private engine: board + 4 parts, solve 4 s, energy balance closes.
    Measured at duty 0.46: R5 104 C mean, the NTC beside it 54 C, the Nano 39 C, the MOSFET
-   26 C (FR-4 k = 0.4 isotropic, h = 10 W/(m^2*K) placeholder). v1 reports MEAN temperature
-   per part: max over a part is not available in study equations yet (asked of the engine).
+   26 C (FR-4 k = 0.4 isotropic, h = 10 W/(m^2*K) placeholder). Max per part since engine
+   520afaa (contract section 50): R5 104.2 C, the NTC 63.9 C (a 10 K spread along its body).
 6. **ESP32** via esp32-host (lcgamboa), then **RP2040** via rp2040js.
 7. ownbox manifest exercised: fresh install, update on a populated install.
 

@@ -185,9 +185,10 @@ def study_template(p: Plan, link_id: str, h_conv: str = "10 W/(m^2*K)",
     outs: list[dict[str, Any]] = [{"quantity": "T", "viz": "heatmap", "display_unit": "degC"}]
     for x in p.parts[1:]:
         ref = x["origin"]["ref"]
-        # mean only: max(field, part) exists in requirements but not in study
-        # equations (engine 76c6516); asked for as a CR
-        for kind in ("mean",):
+        # max: what derating needs; in study equations since engine 520afaa (CR-32),
+        # exact at the vertices for linear fields, 0.08 K low on a P2 board (measured
+        # by the engine builder). mean: what the Run-stage coupling uses.
+        for kind in ("max", "mean"):
             nm = f"T{kind}_{ref}"
             q.append({"name": nm, "kind": "scalar", "unit": "K"})
             eqs.append({"id": f"{kind}_{ref}", "kind": "algebraic",

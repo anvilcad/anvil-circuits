@@ -1,0 +1,70 @@
+# Handoff: anvil-circuits (2026-11-24, end of night)
+
+Written by anvil-circuits-13 (reports to manager-18-c4). Each claim below is dated
+2026-11-24 and was checked that day; verify before relying on it.
+
+## State
+
+All seven steps of the plan's build order (docs/PLAN.md section 7) are built and tested.
+The repo is pushed to main and is installed through ownbox as the user unit
+`anvil-circuits` (circuitsd, ws://127.0.0.1:7880), enabled and running.
+
+| Step | State | Evidence |
+|---|---|---|
+| 1 KiCad views | done | own .kicad_sch/.kicad_pcb readers. The board reader matches pcbnew on 17/17 KiCad demo boards (6e-14 mm). The schematic reader agrees with KiCad's netlist on 35/35 demo projects (opt-in test `ANVIL_CIRCUITS_DEMO_SWEEP=1`). |
+| 2 SPICE + power | done | ngspice 47 runs as a capped batch process. Power per device is sum(V*I), and every run reports the Tellegen balance. |
+| 3 Run stage, AVR | done | avr8js Uno/Nano: LED (PWM-correct), button, pot, servo, SSD1306, NTC, heater module (first-order thermal). |
+| 4 firmware | done | arduino-cli builds with file:line diagnostics. MicroPython (Pico, ESP32) gets a syntax check. |
+| 5 link to anvil | done | link.plan / push / study_template / temperatures (max + mean per part), plus stale marking. Tested against a private engine exported at anvil 520afaa. |
+| 6 ESP32 + RP2040 | done | rp2040js + MicroPython. ESP32 runs on lcgamboa's QEMU fork (pinned fac9a46) via esp32-host. Limits are in PLAN section 8. |
+| 7 ownbox | done | fresh install, update and remove proven (real and sandboxed; see the end of this file). |
+
+Tests: service 31 pass, plus 2 that need a private engine and 35 that need the KiCad demo sweep. Runtime 16 pass.
+
+## Not done, and the exact next steps
+
+1. **Junction temperature / derating.** Body temperature is not junction temperature.
+   Add theta-jc per package (cited) and requirements such as `max(T, heater_Q1) <= Tj_max - P*theta_jc`.
+   Requirements are the user's, so this is a proposal, never written by us.
+2. **Showcase case.** The heater board has no printed case yet. The case is modelled in anvil
+   (anvil-19 / anvil-f8 territory). Then replace the placeholder h = 10 W/(m^2*K) with the case model.
+3. **Routing.** The showcase board is placed, not routed (19 unrouted, stated in its README).
+4. **Compact views.** anvil-ba trims view.sheet / view.board for the agent. Add `compact: true`
+   only if a second client needs it.
+
+## Processes and files left behind
+
+- Running: only the `anvil-circuits` user unit (intended; capped at 512M; children capped
+  by systemd-run).
+- Not running: the private test engine (export of anvil 520afaa with its venv, about 1 GB, at
+  `/mnt/anvil/ac-home/anvil-520afaa`; materials DB at `/mnt/anvil/ac-home/anvil-data`).
+  Restart for the link tests:
+  `cd /mnt/anvil/ac-home/anvil-520afaa/engine && ANVIL_DATA=/mnt/anvil/ac-home/anvil-data .venv/bin/anvil-engine serve --port 7978`,
+  then run with `ANVIL_CIRCUITS_TEST_ENGINE=ws://127.0.0.1:7978`. Delete it when a newer
+  pinned export replaces it.
+- Tool home: `/mnt/anvil/ac-home` (KiCad extracted, ngspice, arduino, MicroPython,
+  esp32-host plus its 1.6 GB QEMU build cache); `~/.local/share/anvil-circuits` symlinks to it.
+
+## Things worth knowing (each found the hard way)
+
+- The KiCad AppImage runtime defaults to a 1 GiB DwarFS cache per call. We extract at install.
+- ngspice compiles its install prefix in, so we build with the final prefix and stage via DESTDIR.
+- A clockwise outline extruded downward in anvil before engine 941b379. We force counter-clockwise anyway.
+- Dotted part ids cannot appear in anvil study expressions, so parts are `<link>_<ref>`.
+- The ESP32 fork does not apply pull resistors. We model them from the IO_MUX bits; RTC-capable pins still float.
+- `sim.expect` LED checks need `window_s`: a 33 ms frame reads 0 or 1 for a slow blink.
+
+## Last measurements (2026-11-24, heater showcase, D9 duty 0.46, engine 520afaa)
+
+| Part | T max | T mean | Power (basis) |
+|---|---|---|---|
+| R5 heater, 47 R / 5 W | 104.2 C | 103.8 C | 1.41 W (run) |
+| TH1 NTC beside it | 63.9 C | 54.2 C | ~0 (forced in as the sensor) |
+| A1 Nano module | 41.6 C | 39.4 C | 0.47 W (estimate: LM1117 0.30, MCU 0.08, FT232 0.08, LED 0.015) |
+| Q1 IRLZ44N | 29.8 C | 26.1 C | 0.7 mW (run) |
+
+FR-4 k = 0.4 isotropic (conservative), h = 10 W/(m^2*K) placeholder, 25 C ambient. Solve 3.3 s,
+energy balance closes. The ownbox install was re-proven the same night in a sandbox (scratch XDG,
+OWNBOX_BIN_DIR, GH_TOKEN): fresh install 285 s, peak at the 1G cap with no kill (page cache),
+update keeps every tool, the runtime tests pass from the sandbox checkout, and the real ownbox
+state was untouched.
