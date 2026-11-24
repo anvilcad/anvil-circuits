@@ -280,3 +280,10 @@ test('analog joystick and slide switch', () => {
   line = last(s.frame().serial);
   assert.match(line, /x=1023 y=0 sel=0 sw=1/, line);
 });
+
+test('lockstep inputs can carry serial text for the UART RX', () => {
+  const s = new Simulation({ parts: [uno], wires: [] }, hex('echo'));
+  s.stepPins(0.05, []);
+  const r = s.stepPinsSub(0.05, 0.001, [], [{ serial: 'hi' } as any]);
+  assert.match(r.display.serial, /HI/);
+});

@@ -50,6 +50,45 @@ CONTROLS: dict[str, list[dict[str, object]]] = {
                                       "note": "ignored while the part is coupled to a heater (attrs.thermal)"}],
 }
 
+_NICE = {"wokwi-pushbutton": "Button", "wokwi-potentiometer": "Pot",
+         "wokwi-analog-joystick": "Joystick", "wokwi-slide-switch": "Switch",
+         "wokwi-ntc-temperature-sensor": "Temperature sensor"}
+_RAILS = {"5V", "3.3V", "3V3", "VIN", "VBUS", "VSYS", "IOREF", "AREF", "RESET"}
+
+
+def board_pin_label(board_type: str, pin: str) -> str:
+    """How a person names a board pin: D2 / A0 on Arduino, GP15 on the Pico, GPIO2 on ESP32."""
+    if board_type.startswith("wokwi-arduino") and pin.isdigit():
+        return f"D{pin}"
+    return pin
+
+
+def part_board_pins(doc: dict[str, Any], part_id: str) -> list[str]:
+    """Board signal pins a part's pins are wired to (power and ground left out)."""
+    parent: dict[str, str] = {}
+
+    def find(a: str) -> str:
+        parent.setdefault(a, a)
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for w in doc.get("wires", []):
+        parent[find(w["from"])] = find(w["to"])
+    board = doc.get("board")
+    btype = next((p["type"] for p in doc["parts"] if p["id"] == board), "")
+    mine = {find(k) for k in parent if k.split(":", 1)[0] == part_id}
+    pins = []
+    for k in parent:
+        b, _, pin = k.partition(":")
+        if b == board and find(k) in mine and not pin.startswith("GND") and pin not in _RAILS:
+            lbl = board_pin_label(btype, pin.split(".")[0])
+            if lbl not in pins:
+                pins.append(lbl)
+    return sorted(pins, key=lambda x: (len(x), x))
+
+
 BOARDS = {"wokwi-arduino-uno", "wokwi-arduino-nano", "wokwi-pi-pico", "wokwi-esp32-devkit"}
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 

@@ -354,6 +354,7 @@ def test_lockstep_step_over_rpc(fixture_project, tmp_path) -> None:
                 await call("wiring.op", op="part.add", part={"id": "b1", "type": "wokwi-pushbutton"})
                 ins = (await call("sim.inputs"))["result"]
                 assert ins == [{"part": "b1", "type": "wokwi-pushbutton",
+                                "label": "Button (not wired to the board)", "board_pins": [],
                                 "controls": [{"control": "pressed", "kind": "bool"}]}], ins
                 bad = await call("sim.step", seconds=0.0215, sub=0.001, pins=["9"])
                 assert "whole multiple" in bad["error"]["message"]
@@ -409,8 +410,9 @@ def test_trace_and_watch(fixture_project, tmp_path) -> None:
                 assert r["vars"]["lastX"] == 1023 and r["vars"]["loops"] > 100, r["vars"]
                 bad = await call("sim.step", seconds=0.01, pins=["2"], watch=["y"])
                 assert "locals are not watchable" in bad["error"]["message"]
-                ins = {i["type"] for i in (await call("sim.inputs"))["result"]}
-                assert "wokwi-analog-joystick" in ins
+                ins = (await call("sim.inputs"))["result"]
+                js = next(i for i in ins if i["type"] == "wokwi-analog-joystick")
+                assert js["label"] == "Joystick on A0" and js["board_pins"] == ["A0"], js
         finally:
             srv.cancel()
 

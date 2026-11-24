@@ -420,7 +420,11 @@ export class Simulation {
   }
 
   private stepPinsInner(seconds: number, pins: string[], inputs: { part: string; control: string; value: unknown }[] = []) {
-    for (const i of inputs) this.input(i.part, i.control, i.value);
+    for (const i of inputs) {
+      // {serial: "text"} feeds the UART RX at the start of the step (CR-motion-3, item 5)
+      if ((i as any).serial !== undefined) this.serialWrite(String((i as any).serial));
+      else this.input(i.part, i.control, i.value);
+    }
     for (const p of pins) {
       if (!this.board.pins.includes(p)) throw new Error(`no pin ${p} on this board`);
       if (!this.watch.has(p)) {

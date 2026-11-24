@@ -461,10 +461,18 @@ class Service:
 
     async def sim_inputs(self, wiring: str | None = None) -> list[dict[str, Any]]:
         """The controls a running simulation of this diagram accepts, per part."""
-        from .wiring import CONTROLS
+        from .wiring import _NICE, CONTROLS, part_board_pins
         w = self._wiring(wiring)
-        return [{"part": p["id"], "type": p["type"], "controls": CONTROLS[p["type"]]}
-                for p in w.doc["parts"] if p["type"] in CONTROLS]
+        out = []
+        for p in w.doc["parts"]:
+            if p["type"] not in CONTROLS:
+                continue
+            pins = part_board_pins(w.doc, p["id"])
+            label = f"{_NICE.get(p['type'], p['type'])} on {'/'.join(pins)}" if pins \
+                else f"{_NICE.get(p['type'], p['type'])} (not wired to the board)"
+            out.append({"part": p["id"], "type": p["type"], "label": label, "board_pins": pins,
+                        "controls": CONTROLS[p["type"]]})
+        return out
 
     async def sim_pause(self) -> dict[str, Any]:
         await self._need_sim().send({"op": "pause"})
