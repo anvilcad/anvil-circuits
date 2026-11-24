@@ -1,0 +1,28 @@
+{
+  "_about": "Cited material rows anvil-circuits adds to anvil's materials DB when a link needs them and the DB lacks them (added_by is the engine connection, anvil-circuits). Collected 2026-11-24 by a research subagent and checked by anvil-circuits-13. Steady heat needs only k.",
+  "rows": [
+    {"material_id": "fr4", "name": "FR-4 laminate (isotropic, through-plane k)", "property": "k", "value": 0.4, "unit": "W/(m*K)",
+     "conditions": {"direction": "through-plane, used isotropically"},
+     "source": "Isola 370HR datasheet Rev C (2021-04-15), Thermal Properties, ASTM E1952, https://www.isola-group.com/wp-content/uploads/data-sheets/370hr.pdf. Used isotropically: a routed board with copper has a much higher in-plane k (about 17 W/(m*K) at full 2 x 35 um coverage by the parallel rule), so board-spreading is underestimated and hot spots overestimated."},
+    {"material_id": "fr4", "property": "rho", "value": 1850, "unit": "kg/m^3",
+     "source": "Generic FR-4 1.85 g/cm^3 (Wikipedia 'FR-4' table; secondary)"},
+    {"material_id": "fr4", "property": "cp", "value": 1250, "unit": "J/(kg*K)",
+     "source": "Park Nelco N4000-13 EP datasheet, 1.20-1.30 J/(g*K), midpoint (search excerpt, not opened), https://web.pa.msu.edu/hep/atlas/l1calo/cmx/hardware/components/circuit_board/park_nelco_4000-13ep_epsi_laminate.pdf"},
+    {"material_id": "epoxy-mould-compound", "name": "Epoxy mould compound (package body)", "property": "k", "value": 0.4306, "unit": "W/(m*K)",
+     "conditions": {"T": "298.15 K"},
+     "source": "Deng, Ramos, Yang, 'Thermal Properties of a Glass Fiber Filled Epoxy (Sumitomo E264H)', Sandia SAND2015-8409C, https://www.osti.gov/servlets/purl/1328167 (a fibre-filled compound standing in for package EMC; conventional EMC is up to about 1 W/(m*K))"},
+    {"material_id": "epoxy-mould-compound", "property": "rho", "value": 1835, "unit": "kg/m^3",
+     "source": "Sandia SAND2015-8409C, as above"},
+    {"material_id": "epoxy-mould-compound", "property": "cp", "value": 903.5, "unit": "J/(kg*K)",
+     "conditions": {"T": "298.15 K"}, "source": "Sandia SAND2015-8409C, as above"},
+    {"material_id": "alumina-96", "name": "Alumina 96 % (power resistor body)", "property": "k", "value": 24.7, "unit": "W/(m*K)",
+     "conditions": {"T": "293.15 K"},
+     "source": "CoorsTek 'Advanced Alumina' AD-96 typical properties (search excerpt; cross-checked: Maruwa 24, Morgan 25.6 W/(m*K)), https://www.coorstek.com/media/4235/advanced-alumina.pdf. A cement power resistor is wire on a ceramic core in silicone cement; its effective k is lower than solid alumina."},
+    {"material_id": "alumina-96", "property": "rho", "value": 3720, "unit": "kg/m^3", "source": "CoorsTek AD-96, as above"},
+    {"material_id": "alumina-96", "property": "cp", "value": 880, "unit": "J/(kg*K)", "conditions": {"T": "373.15 K"}, "source": "CoorsTek AD-96, as above"},
+    {"material_id": "pla", "name": "PLA (3D printing)", "property": "k", "value": 0.13, "unit": "W/(m*K)",
+     "source": "PLA Technical Data Sheet (manufacturer not named), Thermal Properties, ASTM C518, hosted by Harvard: https://bpb-us-e1.wpmucdn.com/sites.harvard.edu/dist/3/176/files/2023/01/PLAMDS.pdf"},
+    {"material_id": "pla", "property": "rho", "value": 1240, "unit": "kg/m^3", "source": "same TDS, ASTM D792; Prusament and Ingeo 3D850 also 1.24 g/cm^3"},
+    {"material_id": "pla", "property": "cp", "value": 1800, "unit": "J/(kg*K)", "source": "same TDS, ASTM E1269"}
+  ]
+}

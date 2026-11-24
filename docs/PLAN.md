@@ -340,9 +340,13 @@ the link record show. It is a screen for "will this regulator cook", not a verdi
 3. **Board runtime, AVR**: avr8js plus parts (LED, button, pot, servo, SSD1306 over TWI,
    DHT22, HC-SR04, NTC), `wiring.*`, `sim.*`, `sim.expect`. Cross-checked against simavr.
 4. **fw.build** with arduino-cli; MicroPython path.
-5. **Link to anvil**: `board.export`, CR-circuits-1, power to heat, temperatures back. The
-   end-to-end test is a linear regulator board where the board temperature
-   from anvil is compared with a hand θJA calculation.
+5. **Link to anvil** (built 2026-11-24 against engine 76c6516): `link.plan` (dry run),
+   `link.push` (link.put + link.update, one history entry, idempotent), `link.study_template`,
+   `link.temperatures`, and stale marking on a KiCad save. End-to-end test on the heater
+   showcase against a private engine: board + 4 parts, solve 4 s, energy balance closes.
+   Measured at duty 0.46: R5 104 C mean, the NTC beside it 54 C, the Nano 39 C, the MOSFET
+   26 C (FR-4 k = 0.4 isotropic, h = 10 W/(m^2*K) placeholder). v1 reports MEAN temperature
+   per part: max over a part is not available in study equations yet (asked of the engine).
 6. **ESP32** via esp32-host (lcgamboa), then **RP2040** via rp2040js.
 7. ownbox manifest exercised: fresh install, update on a populated install.
 

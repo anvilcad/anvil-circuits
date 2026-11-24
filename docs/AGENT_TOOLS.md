@@ -35,6 +35,13 @@ The rules are the same as the engine's (anvil CONTRACT sections 11 and 23.2):
 `sim.expect {led: {..., window_s}}` averages on-time over a trailing window of
 simulated time; a single ~33 ms frame reads 0 or 1 for a slow blink.
 
+| `circuits_link_plan {link_id, include?, min_power_W?, source, supplies, board_supply_net}` | `link.plan` | dry run: the parts and power parameters a push would put in anvil, and why each other component is left out |
+| `circuits_link_study {link_id, ...}` | `link.study_template` | a steady heat study plus the regions it needs, for a `calls` proposal to the ENGINE (`region.set`, `study.put`) |
+| `circuits_link_temperatures {link_id, study, sensor?, heater?}` | `link.temperatures` | mean temperature per linked component, the study's checks and stale links, and (with sensor + heater) the Run-stage heater coupling `r_th_K_per_W` |
+
+`link.push` is not a tool: it changes the anvil model, so it is only ever a
+`circuits_calls` proposal (section 3).
+
 Timeouts are in **simulated** seconds for `sim.expect`, because the AVR and RP2040
 cores run faster or slower than real time depending on load. The ESP32 runs in
 real time only, so an ESP32 `circuits_sim_run` takes as long as `seconds`.

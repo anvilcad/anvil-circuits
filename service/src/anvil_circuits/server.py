@@ -23,7 +23,9 @@ from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
 
-from . import __version__, firmware, kicad, power, spice
+import os
+
+from . import __version__, anvil_link, firmware, kicad, power, spice
 from .runtime import Run, RuntimeError_
 from .wiring import Wiring, WiringError
 from .kicad_pcb import read_board
@@ -102,6 +104,10 @@ class Service:
             "sim.script": self.sim_script,
             "sim.stats": self.sim_stats,
             "power.table": self.power_table,
+            "link.plan": self.link_plan,
+            "link.push": self.link_push,
+            "link.study_template": self.link_study_template,
+            "link.temperatures": self.link_temperatures,
         }
 
         self.runs: dict[str, dict[str, Any]] = {}
@@ -192,6 +198,8 @@ class Service:
             return _error(rid, -32000, str(e), "validation")
         except RuntimeError_ as e:
             return _error(rid, -32000, str(e), "runtime")
+        except anvil_link.LinkError as e:
+            return _error(rid, -32000, str(e), "engine")
         except TypeError as e:  # wrong/missing params
             return _error(rid, -32602, str(e), "validation")
         except Exception as e:
@@ -224,6 +232,8 @@ class Service:
                     continue
                 for ev in await asyncio.to_thread(proj.changed):
                     await self.notify_project(root, "doc.changed", ev)
+                    if ev.get("kind") == "kicad_pcb":
+                        await self._mark_links_stale(proj, ev)
 
     # -- methods -----------------------------------------------------------
     async def hello(self, ws: ServerConnection, client: str = "ui") -> dict[str, Any]:
@@ -574,6 +584,90 @@ class Service:
         res["source"] = source
         if source == "run" and self.last_stats:
             res["run"] = {k: self.last_stats.get(k) for k in ("run_id", "t_sim", "span_s")}
+        return res
+
+    async def _mark_links_stale(self, proj: Project, ev: dict[str, Any]) -> None:
+        """A saved board whose hash differs from the pushed one makes its links stale
+        in anvil. Only if the engine's open project is the one the link was pushed into;
+        an unreachable engine is fine (anvil compares hashes itself on the next push)."""
+        rec_file = proj.root / ".anvil-circuits" / "links.json"
+        if not rec_file.exists():
+            return
+        recs = json.loads(rec_file.read_text())
+        h = anvil_link.board_hash(proj.board)
+        for link_id, r in recs.items():
+            if r.get("board") != ev["file"] or r.get("hash") == h:
+                continue
+            try:
+                async with anvil_link.Engine(r["engine"]) as e:
+                    cur = await e.call("project.get")
+                    if cur.get("name") != r.get("engine_project"):
+                        continue
+                    await e.call("link.mark_stale", id=link_id, source_hash=h)
+                await self.notify_project(proj.root, "link.stale", {"link": link_id})
+            except (anvil_link.LinkError, OSError):
+                pass
+
+    # -- link to anvil (anvil CONTRACT section 40) ------------------------------
+    def _engine_url(self, engine: str | None) -> str:
+        return engine or os.environ.get("ANVIL_CIRCUITS_ENGINE", anvil_link.ENGINE_URL)
+
+    async def _link_power(self, power_table: dict[str, Any] | None, **kw: Any) -> dict[str, Any]:
+        if power_table is not None:
+            return power_table
+        return await self.power_table(**kw)
+
+    async def link_plan(self, link_id: str, power_table: dict[str, Any] | None = None,
+                        min_power_W: float = 0.01, include: list[str] | None = None,
+                        **power_kw: Any) -> dict[str, Any]:
+        """Dry run of link.push: the parts and parameters that would go to anvil, and why
+        each other component is left out. Changes nothing."""
+        p = self.need_project()
+        pt = await self._link_power(power_table, **power_kw)
+        pl = await asyncio.to_thread(anvil_link.plan, p.board, link_id, pt, min_power_W, include)
+        return {"parts": pl.parts, "parameters": pl.parameters, "basis": pl.basis,
+                "skipped": pl.skipped, "frame": pl.frame}
+
+    async def link_push(self, link_id: str, anvil_project_dir: str | None = None,
+                        engine: str | None = None, power_table: dict[str, Any] | None = None,
+                        min_power_W: float = 0.01, include: list[str] | None = None,
+                        label: str | None = None, **power_kw: Any) -> dict[str, Any]:
+        """Create or update the link in the anvil engine's open project: one history entry.
+        Only on the user's Update (or an agent proposal the user accepted)."""
+        p = self.need_project()
+        pt = await self._link_power(power_table, **power_kw)
+        url = self._engine_url(engine)
+        rel = os.path.relpath(p.board, anvil_project_dir) if anvil_project_dir else str(p.board)
+        res = await anvil_link.push(p.board, link_id, pt, url, rel, label, min_power_W, include)
+        rec_file = p.root / ".anvil-circuits" / "links.json"
+        recs = json.loads(rec_file.read_text()) if rec_file.exists() else {}
+        recs[link_id] = {"engine": url, "engine_project": res["engine_project"],
+                         "board": p.board.name, "hash": anvil_link.board_hash(p.board)}
+        rec_file.write_text(json.dumps(recs, indent=1))
+        return res
+
+    async def link_study_template(self, link_id: str, power_table: dict[str, Any] | None = None,
+                                  min_power_W: float = 0.01, include: list[str] | None = None,
+                                  h: str = "10 W/(m^2*K)", ambient: str = "298.15 K",
+                                  **power_kw: Any) -> dict[str, Any]:
+        """A steady heat study (and the regions it needs) for the linked parts. Returned,
+        not written: putting it in the anvil project is the user's or agent's proposal."""
+        p = self.need_project()
+        pt = await self._link_power(power_table, **power_kw)
+        pl = await asyncio.to_thread(anvil_link.plan, p.board, link_id, pt, min_power_W, include)
+        return {"study": anvil_link.study_template(pl, link_id, h, ambient),
+                "regions": anvil_link.regions_for(pl, link_id)}
+
+    async def link_temperatures(self, link_id: str, study: str, engine: str | None = None,
+                                sensor: str | None = None, heater: str | None = None,
+                                **power_kw: Any) -> dict[str, Any]:
+        """Temperatures per linked component from a solved anvil study; optionally the
+        Run stage heater coupling (R_th) that makes the sensor read what the board would."""
+        res = await anvil_link.temperatures(link_id, study, self._engine_url(engine))
+        self.session.last_temperatures = res  # type: ignore[attr-defined]
+        if sensor and heater:
+            pt = await self.power_table(**power_kw)
+            res["run_stage"] = anvil_link.run_stage_coupling(res, pt, sensor, heater)
         return res
 
     async def check_erc(self) -> dict[str, Any]:
