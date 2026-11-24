@@ -2,9 +2,19 @@
 # A sha256 marked (tofu) was taken from our own first download because the
 # upstream publishes none in a form we could verify automatically.
 KICAD_VERSION=10.0.8
+# A system KiCad is used instead when its kicad-cli is at least this version and
+# passes a netlist probe. 9.0.8 is the oldest release we have tested (the oldest
+# 9.x on the official mirror); older ones are refused, not assumed to work.
+KICAD_MIN_VERSION=9.0.8
+# For the extraction progress meter (measured on 10.0.8 Lite, 2026-11-24)
+KICAD_EXTRACT_ENTRIES=43318
+KICAD_EXTRACT_BYTES=1642154360
 KICAD_URL=https://mirrors.mit.edu/kicad/appimage/stable/kicad-10.0.8-x86_64-lite.AppImage.tar
 KICAD_APPIMAGE_SHA256=4dfc6a52f89aa072d206e466a2a1de4c5ef5975d7ef49da24e4d4db0bb40ba3b  # (tofu, of the AppImage inside the tar)
 NGSPICE_VERSION=47
+# A system ngspice is used instead when it is at least this and runs XSPICE code
+# models; 47 is the only version we have tested (Arch ships 47 today).
+NGSPICE_MIN_VERSION=47
 NGSPICE_URL=https://sourceforge.net/projects/ngspice/files/ng-spice-rework/47/ngspice-47.tar.gz/download
 NGSPICE_SHA256=894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f  # (tofu)
 ARDUINO_CLI_VERSION=1.6.0

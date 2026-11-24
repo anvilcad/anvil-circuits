@@ -2,8 +2,10 @@
 
 KiCad is found in this order:
 1. ``$ANVIL_CIRCUITS_KICAD``: an AppRun, an AppImage, or a ``kicad-cli`` binary,
-2. ``$ANVIL_CIRCUITS_HOME/kicad/app/AppRun``: the extracted AppImage that
-   ``scripts/tools.sh`` installs,
+2. ``$ANVIL_CIRCUITS_HOME/kicad/cli.json``: what ``scripts/tools.sh`` chose. A
+   system kicad-cli or Flatpak KiCad at least KICAD_MIN_VERSION that passes a
+   netlist probe wins; otherwise the bundled, extracted AppImage,
+2b. ``$ANVIL_CIRCUITS_HOME/kicad/app/AppRun`` (older installs without cli.json),
 3. ``$ANVIL_CIRCUITS_HOME/kicad/KiCad.AppImage`` (not extracted; works, but each
    call mounts the image and the mount alone holds about 1 GB RSS),
 4. ``kicad-cli`` on PATH.
@@ -16,6 +18,7 @@ board export can take a few hundred MB and the box is shared.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -35,17 +38,39 @@ class KiCadError(RuntimeError):
     """kicad-cli is missing or failed."""
 
 
+def choice() -> dict[str, object] | None:
+    """What scripts/tools.sh chose: {"kind": system|flatpak|bundled, "version", "cmd"}."""
+    f = home() / "kicad" / "cli.json"
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def kicad_cli() -> list[str]:
     env = os.environ.get("ANVIL_CIRCUITS_KICAD")
-    candidates = [Path(env)] if env else []
-    candidates += [home() / "kicad" / "app" / "AppRun", home() / "kicad" / "KiCad.AppImage"]
-    for c in candidates:
+    if env:
+        c = Path(env)
+        return [str(c)] if c.name.startswith("kicad-cli") else [str(c), "kicad-cli"]
+    ch = choice()
+    if ch and isinstance(ch.get("cmd"), list) and ch["cmd"]:
+        return [str(x) for x in ch["cmd"]]  # type: ignore[union-attr]
+    for c in (home() / "kicad" / "app" / "AppRun", home() / "kicad" / "KiCad.AppImage"):
         if c.is_file() and os.access(c, os.X_OK):
-            return [str(c)] if c.name.startswith("kicad-cli") else [str(c), "kicad-cli"]
+            return [str(c), "kicad-cli"]
     found = shutil.which("kicad-cli")
     if found:
         return [found]
     raise KiCadError("KiCad not found: set ANVIL_CIRCUITS_KICAD or run the ownbox setup")
+
+
+def describe() -> str:
+    """One line for status: which KiCad the service uses and why."""
+    ch = choice()
+    cmd = " ".join(kicad_cli())
+    if ch:
+        return f"{ch.get('kind')} {ch.get('version')} ({cmd})"
+    return f"unrecorded ({cmd})"
 
 
 def kicad_env() -> dict[str, str]:
@@ -59,7 +84,10 @@ def kicad_env() -> dict[str, str]:
     """
     env = dict(os.environ)
     share = home() / "kicad" / "app" / "share" / "kicad"
-    if not share.is_dir():
+    ch = choice()
+    # Only our bundled KiCad gets our private config and library paths; a system or
+    # Flatpak KiCad must see the user's own config and libraries.
+    if not share.is_dir() or (ch and ch.get("kind") != "bundled"):
         return env
     cfg = home() / "kicad" / "config"
     ver = cfg / "10.0"

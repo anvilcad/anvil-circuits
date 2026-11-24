@@ -73,8 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.cmd == "status":
             try:
-                cli = kicad.kicad_cli()
-                print(f"kicad-cli: {' '.join(cli)} ({kicad.version()})")
+                print(f"KiCad: {kicad.describe()}; reports {kicad.version()}")
             except kicad.KiCadError as e:
                 print(f"kicad-cli: missing ({e})")
                 return 1

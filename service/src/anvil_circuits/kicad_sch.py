@@ -97,9 +97,13 @@ def _read_lib(sym: Node) -> LibSymbol:
                 length = float(sexpr.value(g, "length", 0.0))
                 r = math.radians(a)
                 base = (x + length * math.cos(r), y + length * math.sin(r))
+                # "~" is KiCad's empty marker for a pin number or name; its netlist
+                # reports such a pin as "" (KiCad 9 demo flat_hierarchy, CONN_1)
+                num = str(sexpr.value(g, "number", ""))
+                nm = str(sexpr.value(g, "name", ""))
                 pins.append({
-                    "num": str(sexpr.value(g, "number", "")),
-                    "name": str(sexpr.value(g, "name", "")),
+                    "num": "" if num == "~" else num,
+                    "name": "" if nm == "~" else nm,
                     "type": str(g[1]),
                     "xy": (x, y), "base": base, "unit": unit, "style": style,
                 })

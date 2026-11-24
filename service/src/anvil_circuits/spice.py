@@ -22,6 +22,7 @@ running, and results are mapped back to KiCad's names.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import struct
@@ -55,6 +56,13 @@ class SpiceError(RuntimeError):
 
 
 def ngspice_cmd() -> list[str]:
+    # what scripts/tools.sh chose: a system ngspice of a tested version, or our build
+    try:
+        ch = json.loads((home() / "ngspice" / "cli.json").read_text())
+        if ch.get("cmd"):
+            return [str(x) for x in ch["cmd"]]
+    except (OSError, ValueError):
+        pass
     for c in (home() / "ngspice" / "bin" / "ngspice",
               home() / "ngspice" / "usr" / "bin" / "ngspice"):
         if c.exists():

@@ -46,22 +46,94 @@ capped() {  # capped MEM cmd... ; runs uncapped if there is no systemd user mana
     log "no systemd user manager: running without a memory cap"; "$@"
   fi
 }
-fetch() {  # fetch URL SHA256 OUT
-  local url=$1 sum=$2 out=$3
+# progress LABEL TOTAL UNIT PID MEASURE...: report a background step until PID exits.
+# On a terminal: one line redrawn every second (percent, rate, ETA). Without one
+# (ownbox --yes, agents, logs): a plain line every 10 s, so logs stay readable.
+progress() {
+  local label=$1 total=$2 unit=$3 pid=$4; shift 4
+  local t0 now cur rate eta pct last=0 every=10 tty=
+  [ -t 2 ] && tty=1 && every=1
+  t0=$(date +%s)
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1
+    now=$(date +%s)
+    [ $((now - last)) -ge "$every" ] || continue
+    last=$now
+    cur=$("$@" 2>/dev/null || echo 0)
+    [ -n "$cur" ] || cur=0
+    local el=$((now - t0)); [ "$el" -gt 0 ] || el=1
+    if [ "$total" -gt 0 ] 2>/dev/null; then
+      pct=$((cur * 100 / total)); [ "$pct" -le 100 ] || pct=100
+      rate=$((cur / el))
+      if [ "$rate" -gt 0 ] && [ "$cur" -lt "$total" ]; then eta="$(( (total - cur) / rate ))s"; else eta="-"; fi
+    else
+      pct="?"; rate=$((cur / el)); eta="?"
+    fi
+    local shown
+    if [ "$unit" = B ]; then
+      shown="$((cur / 1048576))/$((total / 1048576)) MB, $(awk "BEGIN{printf \"%.1f\", $rate/1048576}") MB/s"
+    else
+      shown="$cur/$total $unit, $rate $unit/s"
+    fi
+    if [ -n "$tty" ]; then
+      printf '\r  %s: %s%% (%s), ETA %s   ' "$label" "$pct" "$shown" "$eta" >&2
+    else
+      printf '  %s: %s%% (%s), ETA %s, %ss elapsed\n' "$label" "$pct" "$shown" "$eta" "$el" >&2
+    fi
+  done
+  [ -n "$tty" ] && printf '\n' >&2
+  wait "$pid"
+}
+
+fetch() {  # fetch URL SHA256 OUT, with progress, speed and ETA
+  local url=$1 sum=$2 out=$3 total
   if [ -f "$out" ] && echo "$sum  $out" | sha256sum -c --quiet 2>/dev/null; then return 0; fi
-  log "downloading $(basename "$out")"
-  curl -fsSL --retry 3 -o "$out.part" "$url"
+  total=$(curl -fsSIL "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{n=$2} END{print n+0}')
+  log "downloading $(basename "$out") ($((total / 1048576)) MB)"
+  rm -f "$out.part"
+  curl -fsSL --retry 3 -o "$out.part" "$url" &
+  progress "download" "$total" B $! stat -c %s "$out.part" \
+    || { rm -f "$out.part"; log "download failed: $url"; return 1; }
   if [ "$sum" != "-" ]; then
     echo "$sum  $out.part" | sha256sum -c --quiet || { rm -f "$out.part"; log "checksum mismatch: $url"; return 1; }
   fi
   mv "$out.part" "$out"
 }
-installed() { [ -f "$1/VERSION" ] && [ "$(cat "$1/VERSION")" = "$2" ]; }
 
-kicad() {
-  local d="$H/kicad" v="$KICAD_VERSION"
-  if installed "$d" "$v" && [ -x "$d/app/AppRun" ]; then log "KiCad $v present"; return; fi
+version_ge() {  # version_ge A B: A >= B, dotted numbers
+  [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]
+}
+
+# probe_kicad CMD...: the version if CMD is a kicad-cli at least KICAD_MIN_VERSION that
+# can also export a netlist from our probe schematic (catches a Flatpak whose sandbox
+# cannot see our files, or a broken install), else nothing. The probe is written in
+# KiCad 9's format with a KiCad 9 library symbol, so every accepted version reads it
+# (the showcase schematic embeds KiCad 10 symbols, which KiCad 9 cannot parse).
+probe_kicad() {
+  local d="$H/kicad" v="$KICAD_VERSION" sv exe
   mkdir -p "$d"
+  # 1. a KiCad already on the system wins (Bogdan, 2026-11-24): kicad-cli on PATH
+  #    (Arch's kicad package), then a Flatpak org.kicad.KiCad. Set
+  #    ANVIL_CIRCUITS_BUNDLED_KICAD=1 to skip both.
+  if [ -z "${ANVIL_CIRCUITS_BUNDLED_KICAD:-}" ]; then
+    if exe=$(command -v kicad-cli) && sv=$(probe_kicad "$exe"); then
+      write_choice "$d" system "$sv" "$exe"
+      log "KiCad: system $sv at $exe (bundled not needed)"
+      return
+    fi
+    if command -v flatpak >/dev/null && flatpak info org.kicad.KiCad >/dev/null 2>&1 \
+       && sv=$(probe_kicad flatpak run --command=kicad-cli org.kicad.KiCad); then
+      write_choice "$d" flatpak "$sv" flatpak run --command=kicad-cli org.kicad.KiCad
+      log "KiCad: Flatpak org.kicad.KiCad $sv (bundled not needed)"
+      return
+    fi
+    log "no usable system KiCad (need kicad-cli >= $KICAD_MIN_VERSION); using the bundled $v"
+  fi
+  # 2. bundled: the official AppImage, extracted
+  if installed "$d" "$v" && [ -x "$d/app/AppRun" ]; then
+    write_choice "$d" bundled "$v" "$d/app/AppRun" kicad-cli
+    log "KiCad: bundled $v present"; return
+  fi
   local tar="$H/cache/kicad-$v-lite.AppImage.tar" img="$H/cache/kicad-$v-lite.AppImage"
   if ! { [ -f "$img" ] && echo "$KICAD_APPIMAGE_SHA256  $img" | sha256sum -c --quiet 2>/dev/null; }; then
     fetch "$KICAD_URL" - "$tar"
@@ -74,10 +146,14 @@ kicad() {
   # with dwarfs, and that process alone held 1.03 GB RSS per kicad-cli call
   # (measured 2026-11-24). Extracted it is 1.7 GB of disk and no FUSE.
   rm -rf "$d/app.new" "$d/squashfs-root" "$d/AppDir"
+  log "extracting KiCad $v (${KICAD_EXTRACT_ENTRIES} files, $((KICAD_EXTRACT_BYTES / 1048576)) MB)"
   # The AppImage runtime (uruntime, DwarFS) defaults to a 1 GiB block cache;
   # that alone got the extraction OOM-killed under a 1G cap (2026-11-24).
   (cd "$d" && DWARFS_CACHESIZE=256M DWARFS_WORKERS=2 \
-     capped "$CAP_KICAD" "$img" --appimage-extract >/dev/null)
+     capped "$CAP_KICAD" "$img" --appimage-extract >/dev/null) &
+  progress "extract" "$KICAD_EXTRACT_ENTRIES" files $! \
+    sh -c "find '$d/AppDir' '$d/squashfs-root' 2>/dev/null | wc -l" \
+    || { log "KiCad extraction failed"; return 1; }
   # uruntime extracts into AppDir/ and leaves squashfs-root as a symlink to it
   local out="$d/squashfs-root"
   [ -L "$out" ] && out="$d/$(readlink "$out" | sed 's#^\./##')"
@@ -85,15 +161,43 @@ kicad() {
   rm -rf "$d/app.old"; [ -d "$d/app" ] && mv "$d/app" "$d/app.old"
   mv "$d/app.new" "$d/app" && rm -rf "$d/app.old" "$img" "$d/KiCad.AppImage"
   echo "$v" > "$d/VERSION"
-  log "KiCad $v installed: $("$d/app/AppRun" kicad-cli version 2>/dev/null | tail -1)"
+  write_choice "$d" bundled "$v" "$d/app/AppRun" kicad-cli
+  log "KiCad: bundled $v installed: $("$d/app/AppRun" kicad-cli version 2>/dev/null | tail -1)"
+}
+
+# probe_ngspice EXE: its version if it is at least NGSPICE_MIN_VERSION and runs an
+# XSPICE gain block (the code models are what a broken or partial install loses)
+probe_ngspice() {
+  local v tmp out
+  v=$("$1" --version 2>/dev/null | grep -oE 'ngspice-[0-9]+' | head -1 | cut -d- -f2) || return 1
+  [ -n "$v" ] && [ "$v" -ge "$NGSPICE_MIN_VERSION" ] 2>/dev/null \
+    || { log "ngspice ${v:-?} at $1 is older than $NGSPICE_MIN_VERSION (oldest tested)"; return 1; }
+  tmp=$(mktemp -d "$H/cache/nprobe.XXXX")
+  printf '* probe\nV1 a 0 1\nR1 a 0 1k\nA1 a b amp\n.model amp gain(gain=2)\nR2 b 0 1k\n.control\nop\nprint v(b)\n.endc\n.end\n' > "$tmp/p.cir"
+  out=$("$1" -b "$tmp/p.cir" 2>&1); rm -rf "$tmp"
+  echo "$out" | grep -qE 'v\(b\) = 2\.0' || { log "ngspice $v at $1 failed the XSPICE probe"; return 1; }
+  echo "$v"
 }
 
 ngspice() {
-  local d="$H/ngspice" v="$NGSPICE_VERSION"
-  if installed "$d" "$v" && [ -x "$d/bin/ngspice" ]; then log "ngspice $v present"; return; fi
-  local src="$H/cache/ngspice-$v.tar.gz" b="$H/cache/ngspice-$v-build"
+  local d="$H/ngspice" v="$NGSPICE_VERSION" sv exe
+  mkdir -p "$d"
+  # A system ngspice of a tested version skips the ~8 min build (extension of
+  # Bogdan's "use the system KiCad" rule, by the manager, 2026-11-24).
+  if [ -z "${ANVIL_CIRCUITS_BUNDLED_NGSPICE:-}" ] && exe=$(command -v ngspice) && sv=$(probe_ngspice "$exe"); then
+    write_choice "$d" system "$sv" "$exe"
+    log "ngspice: system $sv at $exe (no build needed)"
+    return
+  fi
+  if installed "$d" "$v" && [ -x "$d/bin/ngspice" ]; then
+    write_choice "$d" bundled "$v" "$d/bin/ngspice"
+    log "ngspice: bundled $v present"; return
+  fi
+  local src="$H/cache/ngspice-$v.tar.gz" b="$H/cache/ngspice-$v-build" nsrc
   fetch "$NGSPICE_URL" "$NGSPICE_SHA256" "$src"
   rm -rf "$b" && mkdir -p "$b" && tar -xzf "$src" -C "$b" --strip-components=1
+  nsrc=$(find "$b/src" -name '*.c' | wc -l)
+  log "building ngspice $v from source (about $nsrc C files; ~8 min at -j2)"
   # The CLI, not libngspice: circuitsd runs it as a capped batch process (see
   # service/src/anvil_circuits/spice.py), so a crashed run cannot take it down.
   # Configure with the FINAL prefix and stage through DESTDIR: ngspice compiles
@@ -102,12 +206,15 @@ ngspice() {
   (cd "$b" && capped "$CAP_NGSPICE" ./configure --prefix="$d" --enable-xspice --enable-cider \
       --enable-openmp --disable-debug --without-x >"$b/configure.log" 2>&1 \
    && capped "$CAP_NGSPICE" make -j2 >"$b/build.log" 2>&1 \
-   && make install DESTDIR="$b/stage" >>"$b/build.log" 2>&1) \
+   && make install DESTDIR="$b/stage" >>"$b/build.log" 2>&1) &
+  # progress: compiled objects against C files (approximate: a few files are not built)
+  progress "compile" "$nsrc" files $! sh -c "find '$b/src' -name '*.o' | wc -l" \
     || { log "ngspice build failed; see $b/*.log"; return 1; }
-  rm -rf "$d.old"; [ -d "$d" ] && mv "$d" "$d.old"
-  mv "$b/stage$d" "$d" && rm -rf "$d.old" "$b"
+  rm -rf "$d.old"; [ -d "$d/bin" ] && mv "$d" "$d.old" && mkdir -p "$d"
+  cp -a "$b/stage$d/." "$d/" && rm -rf "$d.old" "$b"
   echo "$v" > "$d/VERSION"
-  log "ngspice $v installed"
+  write_choice "$d" bundled "$v" "$d/bin/ngspice"
+  log "ngspice: bundled $v installed"
 }
 
 arduino() {
@@ -173,7 +280,12 @@ firmware() {  # stock firmware images the emulated boards boot (MicroPython for 
 }
 
 status() {
-  for c in kicad ngspice arduino firmware esp32; do
+  if [ -f "$H/kicad/cli.json" ]; then
+    printf '%-8s %s\n' kicad "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["kind"], c["version"], " ".join(c["cmd"]))' "$H/kicad/cli.json")"
+  else
+    printf '%-8s %s\n' kicad "$(cat "$H/kicad/VERSION" 2>/dev/null || echo 'not installed')"
+  fi
+  for c in ngspice arduino firmware esp32; do
     printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
   done
   printf 'home     %s\n' "$H"
