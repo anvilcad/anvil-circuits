@@ -1,8 +1,9 @@
 /* Feasibility host for lcgamboa's ESP32 QEMU (libqemu-xtensa.so).
+ * Linked into the QEMU executable in place of system/main.c (QEMU objects are
+ * built -fPIE, not -fPIC, so a shared libqemu needs a separate -fPIC build).
  * Registers the picsimlab callbacks, maps board pins 1..40 to GPIO 0..39,
  * and logs every pin write with host time. A real esp32-host forwards these
  * events over a socket to the board runtime instead of printing them. */
-#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,19 +38,17 @@ static void rmt_event(const uint8_t c, const uint32_t a, const uint32_t b) { }
 
 static void *killer(void *arg) { sleep(*(int *)arg); fprintf(stderr, "HOST timeout, exiting\n"); _exit(0); }
 
+void qemu_picsimlab_register_callbacks(void *arg);
+void qemu_init(int argc, char **argv);
+int qemu_main_loop(void);
+
 int main(int argc, char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    void *h = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
-    if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
-    void (*reg)(void *) = dlsym(h, "qemu_picsimlab_register_callbacks");
-    void (*qinit)(int, char **) = dlsym(h, "qemu_init");
-    int (*qloop)(void) = dlsym(h, "qemu_main_loop");
-    if (!reg || !qinit || !qloop) { fprintf(stderr, "missing symbols\n"); return 2; }
     pinmap[0] = 40; for (int i = 1; i <= 40; i++) pinmap[i] = i - 1;
     static callbacks_t cb = { write_pin, dir_pin, i2c_event, spi_event, uart_tx, pinmap, rmt_event };
-    reg(&cb);
-    static int secs; secs = atoi(argv[2]);
+    qemu_picsimlab_register_callbacks(&cb);
+    static int secs; secs = atoi(argv[1]);
     pthread_t th; pthread_create(&th, NULL, killer, &secs);
-    qinit(argc - 2, argv + 2);   /* argv[2] stands in for argv[0] */
-    return qloop();
+    qemu_init(argc - 1, argv + 1);   /* argv[1] (timeout) stands in for argv[0] */
+    return qemu_main_loop();
 }

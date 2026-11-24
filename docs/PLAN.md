@@ -292,7 +292,20 @@ cross-check oracle in tests: the two cores must agree on edge times.
   (`qemu_picsimlab_register_callbacks`: write_pin, dir_pin, i2c_event, spi_event,
   uart_tx, rmt; plus `set_pin` and `set_apin` for inputs). The host must embed it as
   `libqemu-xtensa.so`.
-- Build result: PENDING (building at -j2 under MemoryMax=2G when this was committed; this line is updated with the measured result).
+- Build result (2026-11-24, commit `fac9a46`): xtensa-only build, 920 s at -j2 on a loaded
+  box, peak 736 MiB (cgroup memory.peak). QEMU's objects are -fPIE, so a shared
+  `libqemu-xtensa.so` fails to link (TPOFF32 relocations); instead our host's `main()` is
+  linked into the QEMU executable in place of `system/main.c` (`esp32-host`, 64 MiB). With
+  the same MicroPython 1.29.0 image on machine `esp32-picsimlab`:
+  - REPL in 7.2 s (loaded box; 3.0 s on Espressif's build).
+  - `Pin(2)` toggled every 250 ms: the host callback saw edges at 9.034, 9.288, 9.538 s,
+    and the pin reads back what was written. **GPIO works.**
+  - `ADC(Pin(34)).read()` returns 0 (the value the host had set) instead of rebooting.
+  - `PWM(Pin(4), freq=1000)` reports 998 Hz; MicroPython reads back duty 0. The host
+    reads LEDC duty from `qemu_picsimlab_get_internals` instead (to verify in step 6).
+  - Bit-banged I2C on GPIO21/22 arrives at the host as pin edges (scan finds nothing, as
+    expected with no device attached). Hardware I2C arrives as `i2c_event` transactions.
+  Recipe: `research/feasibility/esp32/BUILD.md`.
 
 Wi-Fi: none of the open emulators has real Wi-Fi. Espressif's emulator has an
 OpenCores Ethernet NIC, and Velxio reports SLIRP NAT with fixed SSIDs on the lcgamboa
@@ -337,7 +350,9 @@ the link record show. It is a screen for "will this regulator cook", not a verdi
   in a separate run (one-way in v1).
 - MCU power is an estimate from datasheet modes, not a measurement.
 - No Wi-Fi or Bluetooth emulation in any open emulator we found.
-- ESP32 depends on a one-person QEMU fork (lcgamboa). If it stalls, ESP32 GPIO goes with it.
+- ESP32 depends on a one-person QEMU fork (lcgamboa, pinned at `fac9a46`, 2026-11-22), behind
+  the MCU-backend interface so a replacement stays local. As of 2026-11-24 no other open
+  emulator models ESP32 GPIO. If the fork stalls, ESP32 GPIO stalls with it.
 - The `pcbnew` SWIG API is deprecated upstream, and our own s-expr parser is the hedge. KiCad
   11's headless IPC server (unverified) may replace both.
 - Component 3D models are fetched per board on demand. The full library (3.2 GiB) is not installed.
