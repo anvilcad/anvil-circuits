@@ -342,6 +342,16 @@ def test_lockstep_step_over_rpc(fixture_project, tmp_path) -> None:
                 assert abs(last["t_sim"] - 0.3) < 1e-6
                 assert abs(last["pins"]["9"]["last_pulse_us"] - 544) < 5
                 print(f"\nlockstep round trip: {per_step_ms:.2f} ms per 1 ms step")
+                # sub-steps: 20 x 1 ms summaries in one reply
+                t0 = _t.perf_counter()
+                for _ in range(15):
+                    r = (await call("sim.step", seconds=0.02, sub=0.001, pins=["9"]))["result"]
+                per_ms = (_t.perf_counter() - t0) / 300 * 1000
+                assert len(r["steps"]) == 20 and abs(r["t_sim"] - 0.6) < 1e-6
+                assert r["steps"][-1]["pins"]["9"]["last_pulse_us"] is not None
+                print(f"with sub=1 ms in 20 ms calls: {per_ms:.2f} ms of wall per 1 ms simulated")
+                bad = await call("sim.step", seconds=0.0215, sub=0.001, pins=["9"])
+                assert "whole multiple" in bad["error"]["message"]
                 r = await call("sim.step", seconds=0.001, pins=["99"])
                 assert r["error"]["data"]["kind"] == "runtime" and "no pin 99" in r["error"]["message"]
         finally:

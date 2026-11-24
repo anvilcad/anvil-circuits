@@ -187,10 +187,13 @@ class Run:
         return {"last": last, "frames": frames}
 
     async def pstep(self, seconds: float, pins: list[str],
-                    inputs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """Lockstep: inputs at the start, exactly `seconds`, then a per-pin summary."""
+                    inputs: list[dict[str, Any]] | None = None,
+                    sub: float | None = None) -> dict[str, Any]:
+        """Lockstep: inputs at the start, exactly `seconds`, then a per-pin summary
+        (and, with `sub`, one summary per sub-step)."""
         self.pstep_fut = asyncio.get_event_loop().create_future()
-        await self.send({"op": "pstep", "seconds": seconds, "pins": pins, "inputs": inputs or []})
+        await self.send({"op": "pstep", "seconds": seconds, "pins": pins, "inputs": inputs or [],
+                         **({"sub": sub} if sub else {})})
         return await asyncio.wait_for(self.pstep_fut, 60)
 
     async def stats(self) -> dict[str, Any]:

@@ -470,7 +470,8 @@ class Service:
         return {"ok": True}
 
     async def sim_step(self, seconds: float, pins: list[str] | None = None,
-                       inputs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                       inputs: list[dict[str, Any]] | None = None,
+                       sub: float | None = None) -> dict[str, Any]:
         """Advance exactly `seconds` of simulated time.
 
         With `pins` this is the lockstep call for co-simulation (anvil-motion): `inputs`
@@ -479,13 +480,16 @@ class Service:
         without edges; null before the first), edges: [[t, level]] capped at 64 with
         edges_truncated}}}. Free-running stops on the first such call: the caller owns
         the clock and the emulator holds still between calls. The ESP32 cannot do this.
+        With `sub` (seconds a whole multiple of it, sub >= 0.5 ms) the reply also has
+        `steps`: one summary per sub-step, bit-identical to separate calls of `sub`
+        seconds when nothing flows back (anvil-motion's one-way coupling).
         Without `pins`: the old behaviour (one display frame is pushed)."""
         if seconds <= 0 or seconds > 60:
             raise RpcError("validation", "seconds must be in (0, 60]")
         if pins is None:
             await self._need_sim().send({"op": "step", "seconds": seconds})
             return {"ok": True}
-        return await self._need_sim().pstep(seconds, pins, inputs)
+        return await self._need_sim().pstep(seconds, pins, inputs, sub)
 
     async def sim_stats(self) -> dict[str, Any]:
         st = await self._need_sim().stats()

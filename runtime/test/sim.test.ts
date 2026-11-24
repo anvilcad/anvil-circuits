@@ -230,3 +230,19 @@ test('stepping by amounts that are not whole cycles always advances (no spin)', 
   s.runFor(0.0012345678);
   assert.ok(s.tSim > 0.0012345678);
 });
+
+test('sub-steps in one call equal the same number of separate 1 ms steps', () => {
+  const w: Wiring = { parts: [uno, { id: 'sv', type: 'wokwi-servo' }],
+    wires: [{ id: 'a', from: 'uno:9', to: 'sv:PWM' }, { id: 'b', from: 'sv:GND', to: 'uno:GND.1' }] };
+  const a = new Simulation(w, hex('servo'));
+  const b = new Simulation(w, hex('servo'));
+  const sep: any[] = [];
+  for (let i = 0; i < 60; i++) sep.push((a.stepPins(0.001, ['9']).pins['9'] as any));
+  const sub: any[] = [];
+  for (let c = 0; c < 3; c++) for (const st of b.stepPinsSub(0.02, 0.001, ['9']).steps) sub.push(st.pins['9']);
+  assert.equal(sub.length, 60);
+  assert.deepEqual(sub, sep);                 // bit-identical: nothing flows back
+  assert.equal(a.tSim, b.tSim);
+  assert.throws(() => b.stepPinsSub(0.0215, 0.001, ['9']), /whole multiple/);
+  assert.throws(() => b.stepPinsSub(0.001, 0.0001, ['9']), /sub must be/);
+});

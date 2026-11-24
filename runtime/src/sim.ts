@@ -398,6 +398,33 @@ export class Simulation {
     return { t_sim: this.tSim, pins: out };
   }
 
+  // Several lockstep sub-steps in one call (anvil-motion's one-way coupling: nothing
+  // flows back, so this is bit-identical to calling stepPins `n` times, minus the
+  // round trips). Inputs apply at the start of the first sub-step only.
+  stepPinsSub(seconds: number, sub: number, pins: string[],
+              inputs: { part: string; control: string; value: unknown }[] = []) {
+    if (!(sub >= 0.0005)) throw new Error('sub must be >= 0.0005 s');
+    const n = Math.round(seconds / sub);
+    if (n < 1 || Math.abs(n * sub - seconds) > 1e-9) throw new Error(`seconds (${seconds}) must be a whole multiple of sub (${sub})`);
+    const steps: { t_sim: number; pins: Record<string, unknown> }[] = [];
+    for (let i = 0; i < n; i++) steps.push(this.stepPins(sub, pins, i === 0 ? inputs : []));
+    const whole: Record<string, unknown> = {};
+    for (const p of pins) {
+      const per = steps.map((st) => st.pins[p] as any);
+      const edges: [number, number][] = [];
+      let truncated = false;
+      for (const q of per) {
+        for (const e of q.edges) { if (edges.length < 64) edges.push(e); else truncated = true; }
+        if (q.edges_truncated) truncated = true;
+      }
+      const last = per[per.length - 1];
+      whole[p] = { level: last.level,
+                   duty: Math.round((per.reduce((a, q) => a + q.duty, 0) / per.length) * 1e6) / 1e6,
+                   last_pulse_us: last.last_pulse_us, edges, ...(truncated ? { edges_truncated: true } : {}) };
+    }
+    return { t_sim: this.tSim, pins: whole, steps };
+  }
+
   private highTime(pin: string) {
     const st = this.pinHigh.get(pin);
     if (!st) return 0;

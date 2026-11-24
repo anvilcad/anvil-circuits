@@ -3,7 +3,7 @@
 //
 // Commands: load {wiring, hex | uf2_b64, script?} | start {speed?} | pause | reset | step {seconds}
 //           input {part, control, value, at_s?} | serial {text} | pins {on} | stats | quit
-//           pstep {seconds, pins, inputs?}  (lockstep; replies with event pstep)
+//           pstep {seconds, sub?, pins, inputs?}  (lockstep; replies with event pstep)
 // Events:   loaded | frame {...Frame, realtime_factor} | stats {t_sim, span_s, duty} | error {message} | exited
 //
 // Pacing: a frame every 33 ms of wall time (about 30 Hz). Each tick runs
@@ -97,7 +97,9 @@ function handle(cmd: Record<string, any>) {
       // lockstep for co-simulation: the caller owns the clock, so free-running stops
       if (!sim) throw new Error('nothing loaded');
       setRunning(false);
-      emit('pstep', sim.stepPins(Number(cmd.seconds), cmd.pins ?? [], cmd.inputs ?? []));
+      emit('pstep', cmd.sub
+        ? sim.stepPinsSub(Number(cmd.seconds), Number(cmd.sub), cmd.pins ?? [], cmd.inputs ?? [])
+        : sim.stepPins(Number(cmd.seconds), cmd.pins ?? [], cmd.inputs ?? []));
       break;
     case 'stats':
       if (!sim) throw new Error('nothing loaded');

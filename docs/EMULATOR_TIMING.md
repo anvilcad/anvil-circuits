@@ -58,6 +58,11 @@ marked "by construction".
 - Servo pulses read 543.4-544.4 us for write(0). The +-0.5 us comes from the Servo library's own
   interrupt timing, reproduced cycle-accurately; it is not emulator noise.
 - The ESP32 refuses with "esp32 cannot lockstep; see EMULATOR_TIMING.md".
+- `sub` (asked for by anvil-motion): `sim.step {seconds: 0.02, sub: 0.001, pins}` also returns
+  `steps`, a list of 20 per-millisecond summaries. These are bit-identical to 20 separate 1 ms
+  calls when nothing flows back (tested). `seconds` must be a whole multiple of `sub`, and
+  `sub` must be at least 0.5 ms. Measured with one servo on a loaded box: 0.40 ms of wall time per
+  simulated ms, against 0.87 ms with 1 ms round trips.
 
 ## The original proposal
 
