@@ -1,0 +1,56 @@
+# What the MCU emulators can honestly provide to a co-simulation
+
+This is written for anvil-motion (MuJoCo, ~1 ms steps) and anyone else who wants to step
+firmware and physics together. Numbers were measured on archserver on 2026-11-24 unless
+marked "by construction".
+
+## Summary
+
+| | AVR (Uno, Nano: avr8js) | RP2040 (Pico: rp2040js) | ESP32 (lcgamboa QEMU) |
+|---|---|---|---|
+| Lockstep with an external clock | **yes**, exact | **yes**, exact | **no**: runs free in real time |
+| Deterministic (same inputs, same result) | yes | yes | no (host scheduling) |
+| Time resolution of a pin edge | 1 CPU cycle = 62.5 ns at 16 MHz, at instruction granularity (1-4 cycles) | 8 ns (125 MHz) | QEMU virtual-time stamp; delivered asynchronously |
+| Jitter added by the emulator | none (cycle-exact; the firmware's own ISR jitter is reproduced) | none | host-dependent, milliseconds |
+| Speed vs real time | 2.9-3.0x on archserver; 1 ms stepping costs nothing measurable (2.93x vs 3.01x unstepped, 341 us of host time per 1 ms step) | not measured unloaded (0.26x under heavy load running MicroPython) | 1x (real time only) |
+| Inputs at a given simulated time | yes (`sim.input {at_s}`: the core is split exactly there) | yes | applied on the first frame at or after the time (~33 ms granularity) |
+
+## PWM and servo pulses
+
+- **AVR `analogWrite`**: 8-bit duty (256 levels) at about 490 Hz (pins 3, 9, 10, 11) or 980 Hz
+  (pins 5, 6), from the ATmega328P timers. The emulator reports the exact high time of every
+  period, not a quantised duty.
+- **Arduino `Servo` library (AVR)**: Timer1 at 2 MHz (prescaler 8), so pulse widths are set in
+  0.5 us steps by the library (by construction). The emulator measures each pulse to one CPU
+  cycle (62.5 ns). The default mapping is 544 us = 0 deg and 2400 us = 180 deg, so 0.5 us is
+  0.05 deg. Tested: `write(0/90/180)` reads back 0/90/180 deg.
+- **RP2040**: hardware PWM slices with 16-bit counters; the edge resolution is 8 ns (by
+  construction). Untested with a servo library.
+- **ESP32**: hardware LEDC PWM duty is NOT reported by the emulator. GPIO edges driven by
+  software (bit-banging) are reported, with QEMU virtual-time stamps.
+
+## Inputs a motion model would write back
+
+- **Potentiometer / analog sensor**: AVR ADC 10-bit (5 V / 1024 = 4.9 mV); RP2040 12-bit;
+  ESP32 ADC1 12-bit. These are set as a voltage on the net, at a simulated time on AVR and RP2040.
+- **Limit switch**: a pin level (pull-ups are modelled), applied at a simulated time on AVR and RP2040.
+- **Quadrature encoder**: no encoder part yet. On AVR and RP2040 it is straightforward (pin
+  edges at exact simulated times, so any edge rate the firmware can count works). On ESP32 it
+  is limited by the asynchronous delivery: edges faster than a few hundred Hz are unreliable.
+
+## What lockstep looks like (proposal, for the CR)
+
+circuitsd already has `sim.step {seconds}` (runs exactly that much simulated time, then
+pushes a frame) and `sim.input {..., at_s}`. For a 1 ms co-simulation the missing piece is a
+per-step pin summary instead of the 30 Hz display frame:
+
+```
+sim.step {seconds: 0.001, pins: ["9", "10"]}
+  -> {t_sim, pins: {"9": {"level": 0|1, "duty": 0..1 over the step,
+                          "last_pulse_us": 1500.0, "edges": [[t, level], ...]}}}
+```
+
+Every field is exact on AVR and RP2040. On ESP32, `sim.step` cannot be honoured: the call
+would return what happened in the last ~1 ms of real time, which is not lockstep. A motion
+study that needs an ESP32 should run free and accept async sensor updates, or wait for a
+QEMU `-icount` stepping mode that we have not built or measured.
