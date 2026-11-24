@@ -54,6 +54,9 @@ progress() {
   local t0 now cur rate eta pct last=0 every=10 tty=
   [ -t 2 ] && tty=1 && every=1
   t0=$(date +%s)
+  # without a terminal, the first line waits one interval: a rate measured over the
+  # first second gave silly ETAs (1087 s for a 60 s download)
+  [ -z "$tty" ] && last=$t0
   while kill -0 "$pid" 2>/dev/null; do
     sleep 1
     now=$(date +%s)
@@ -100,6 +103,8 @@ fetch() {  # fetch URL SHA256 OUT, with progress, speed and ETA
   mv "$out.part" "$out"
 }
 
+installed() { [ -f "$1/VERSION" ] && [ "$(cat "$1/VERSION")" = "$2" ]; }
+
 version_ge() {  # version_ge A B: A >= B, dotted numbers
   [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]
 }
@@ -110,13 +115,36 @@ version_ge() {  # version_ge A B: A >= B, dotted numbers
 # KiCad 9's format with a KiCad 9 library symbol, so every accepted version reads it
 # (the showcase schematic embeds KiCad 10 symbols, which KiCad 9 cannot parse).
 probe_kicad() {
+  local v tmp
+  v=$("$@" version 2>/dev/null | tail -1 | grep -oE '^[0-9]+(\.[0-9]+)+') || return 1
+  version_ge "$v" "$KICAD_MIN_VERSION" || { log "KiCad $v at $* is older than $KICAD_MIN_VERSION (oldest tested)"; return 1; }
+  tmp=$(mktemp -d "$H/cache/kprobe.XXXX")
+  cp "$repo/service/src/anvil_circuits/data/probe/probe.kicad_sch" \
+     "$repo/service/src/anvil_circuits/data/probe/probe.kicad_pro" "$tmp/"
+  if "$@" sch export netlist --format kicadsexpr -o "$tmp/n.net" "$tmp/probe.kicad_sch" >/dev/null 2>&1 \
+     && grep -q '"/MID"' "$tmp/n.net"; then
+    rm -rf "$tmp"; echo "$v"; return 0
+  fi
+  rm -rf "$tmp"; log "KiCad $v at $* failed the netlist probe"; return 1
+}
+
+write_choice() {  # write_choice DIR KIND VERSION CMD...: what the service runs (DIR/cli.json)
+  local d=$1 kind=$2 v=$3; shift 3
+  mkdir -p "$d"
+  python3 - "$d/cli.json" "$kind" "$v" "$@" <<'PY'
+import json, sys
+json.dump({"kind": sys.argv[2], "version": sys.argv[3], "cmd": sys.argv[4:]}, open(sys.argv[1], "w"))
+PY
+}
+
+kicad() {
   local d="$H/kicad" v="$KICAD_VERSION" sv exe
   mkdir -p "$d"
   # 1. a KiCad already on the system wins (Bogdan, 2026-11-24): kicad-cli on PATH
   #    (Arch's kicad package), then a Flatpak org.kicad.KiCad. Set
   #    ANVIL_CIRCUITS_BUNDLED_KICAD=1 to skip both.
   if [ -z "${ANVIL_CIRCUITS_BUNDLED_KICAD:-}" ]; then
-    if exe=$(command -v kicad-cli) && sv=$(probe_kicad "$exe"); then
+    if exe=$(type -P kicad-cli) && sv=$(probe_kicad "$exe"); then
       write_choice "$d" system "$sv" "$exe"
       log "KiCad: system $sv at $exe (bundled not needed)"
       return
@@ -169,12 +197,13 @@ probe_kicad() {
 # XSPICE gain block (the code models are what a broken or partial install loses)
 probe_ngspice() {
   local v tmp out
-  v=$("$1" --version 2>/dev/null | grep -oE 'ngspice-[0-9]+' | head -1 | cut -d- -f2) || return 1
+  # stdin from /dev/null: ngspice is interactive by default and otherwise waits on it
+  v=$("$1" --version </dev/null 2>/dev/null | grep -oE 'ngspice-[0-9]+' | head -1 | cut -d- -f2) || return 1
   [ -n "$v" ] && [ "$v" -ge "$NGSPICE_MIN_VERSION" ] 2>/dev/null \
     || { log "ngspice ${v:-?} at $1 is older than $NGSPICE_MIN_VERSION (oldest tested)"; return 1; }
   tmp=$(mktemp -d "$H/cache/nprobe.XXXX")
   printf '* probe\nV1 a 0 1\nR1 a 0 1k\nA1 a b amp\n.model amp gain(gain=2)\nR2 b 0 1k\n.control\nop\nprint v(b)\n.endc\n.end\n' > "$tmp/p.cir"
-  out=$("$1" -b "$tmp/p.cir" 2>&1); rm -rf "$tmp"
+  out=$(timeout 60 "$1" -b "$tmp/p.cir" </dev/null 2>&1); rm -rf "$tmp"
   echo "$out" | grep -qE 'v\(b\) = 2\.0' || { log "ngspice $v at $1 failed the XSPICE probe"; return 1; }
   echo "$v"
 }
@@ -184,7 +213,9 @@ ngspice() {
   mkdir -p "$d"
   # A system ngspice of a tested version skips the ~8 min build (extension of
   # Bogdan's "use the system KiCad" rule, by the manager, 2026-11-24).
-  if [ -z "${ANVIL_CIRCUITS_BUNDLED_NGSPICE:-}" ] && exe=$(command -v ngspice) && sv=$(probe_ngspice "$exe"); then
+  # type -P, not command -v: inside this script "ngspice" is also the name of this
+  # function, and command -v returned the function, so the probe recursed forever.
+  if [ -z "${ANVIL_CIRCUITS_BUNDLED_NGSPICE:-}" ] && exe=$(type -P ngspice) && sv=$(probe_ngspice "$exe"); then
     write_choice "$d" system "$sv" "$exe"
     log "ngspice: system $sv at $exe (no build needed)"
     return
@@ -196,8 +227,8 @@ ngspice() {
   local src="$H/cache/ngspice-$v.tar.gz" b="$H/cache/ngspice-$v-build" nsrc
   fetch "$NGSPICE_URL" "$NGSPICE_SHA256" "$src"
   rm -rf "$b" && mkdir -p "$b" && tar -xzf "$src" -C "$b" --strip-components=1
-  nsrc=$(find "$b/src" -name '*.c' | wc -l)
-  log "building ngspice $v from source (about $nsrc C files; ~8 min at -j2)"
+  nsrc=$NGSPICE_BUILD_OBJECTS
+  log "building ngspice $v from source ($nsrc objects; 3-8 min at -j2 depending on load)"
   # The CLI, not libngspice: circuitsd runs it as a capped batch process (see
   # service/src/anvil_circuits/spice.py), so a crashed run cannot take it down.
   # Configure with the FINAL prefix and stage through DESTDIR: ngspice compiles
@@ -207,7 +238,7 @@ ngspice() {
       --enable-openmp --disable-debug --without-x >"$b/configure.log" 2>&1 \
    && capped "$CAP_NGSPICE" make -j2 >"$b/build.log" 2>&1 \
    && make install DESTDIR="$b/stage" >>"$b/build.log" 2>&1) &
-  # progress: compiled objects against C files (approximate: a few files are not built)
+  # progress: compiled objects against the count measured on a full build of 47
   progress "compile" "$nsrc" files $! sh -c "find '$b/src' -name '*.o' | wc -l" \
     || { log "ngspice build failed; see $b/*.log"; return 1; }
   rm -rf "$d.old"; [ -d "$d/bin" ] && mv "$d" "$d.old" && mkdir -p "$d"
@@ -280,12 +311,15 @@ firmware() {  # stock firmware images the emulated boards boot (MicroPython for 
 }
 
 status() {
-  if [ -f "$H/kicad/cli.json" ]; then
-    printf '%-8s %s\n' kicad "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["kind"], c["version"], " ".join(c["cmd"]))' "$H/kicad/cli.json")"
-  else
-    printf '%-8s %s\n' kicad "$(cat "$H/kicad/VERSION" 2>/dev/null || echo 'not installed')"
-  fi
-  for c in ngspice arduino firmware esp32; do
+  local c
+  for c in kicad ngspice; do  # these two may be the system's: cli.json says which
+    if [ -f "$H/$c/cli.json" ]; then
+      printf '%-8s %s\n' "$c" "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["kind"], c["version"], " ".join(c["cmd"]))' "$H/$c/cli.json")"
+    else
+      printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
+    fi
+  done
+  for c in arduino firmware esp32; do
     printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
   done
   printf 'home     %s\n' "$H"
@@ -298,6 +332,13 @@ remove() {
     log "kept $H"
   fi
 }
+
+# Guard: edits to this file have twice deleted a step function by accident
+# (firmware, then kicad); fail loudly before doing anything if one is missing.
+for f in kicad ngspice arduino firmware esp32 probe_kicad probe_ngspice write_choice progress fetch \
+         installed version_ge capped log tty_yes status remove; do
+  declare -F "$f" >/dev/null || { echo "tools.sh: internal error: function $f is missing" >&2; exit 70; }
+done
 
 cmd=${1:-status}; shift || true
 case $cmd in
