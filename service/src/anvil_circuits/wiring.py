@@ -30,6 +30,17 @@ PART_TYPES = {
     # ours, not a wokwi-element: MOSFET + heater element with a first-order thermal model
     "anvil-heater",
 }
+# Inputs each part type takes in a running simulation (sim.input {part, control, value}),
+# so a client can draw controls generically. Only parts the runtime implements; an
+# analog joystick or slide switch is not a part yet.
+CONTROLS: dict[str, list[dict[str, object]]] = {
+    "wokwi-pushbutton": [{"control": "pressed", "kind": "bool"}],
+    "wokwi-potentiometer": [{"control": "value", "kind": "range", "range": [0.0, 1.0]}],
+    "wokwi-ntc-temperature-sensor": [{"control": "temperature", "kind": "range",
+                                      "range": [-55.0, 125.0], "unit": "degC",
+                                      "note": "ignored while the part is coupled to a heater (attrs.thermal)"}],
+}
+
 BOARDS = {"wokwi-arduino-uno", "wokwi-arduino-nano", "wokwi-pi-pico", "wokwi-esp32-devkit"}
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 

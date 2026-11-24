@@ -398,6 +398,15 @@ export class Simulation {
     return { t_sim: this.tSim, pins: out };
   }
 
+  // What the app would have drawn: serial since the last call, LED brightness and
+  // servo angle over it, changed displays, heater state. Used by lockstep replies,
+  // because while a caller owns the clock no sim.frame is pushed.
+  display() {
+    const f = this.frame('paused');
+    return { serial: f.serial, leds: f.leds, servos: f.servos, displays: f.displays,
+             ...(f.heaters ? { heaters: f.heaters } : {}) };
+  }
+
   // Several lockstep sub-steps in one call (anvil-motion's one-way coupling: nothing
   // flows back, so this is bit-identical to calling stepPins `n` times, minus the
   // round trips). Inputs apply at the start of the first sub-step only.
@@ -422,7 +431,7 @@ export class Simulation {
                    duty: Math.round((per.reduce((a, q) => a + q.duty, 0) / per.length) * 1e6) / 1e6,
                    last_pulse_us: last.last_pulse_us, edges, ...(truncated ? { edges_truncated: true } : {}) };
     }
-    return { t_sim: this.tSim, pins: whole, steps };
+    return { t_sim: this.tSim, pins: whole, steps, display: this.display() };
   }
 
   private highTime(pin: string) {

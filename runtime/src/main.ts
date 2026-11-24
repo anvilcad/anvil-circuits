@@ -99,7 +99,7 @@ function handle(cmd: Record<string, any>) {
       setRunning(false);
       emit('pstep', cmd.sub
         ? sim.stepPinsSub(Number(cmd.seconds), Number(cmd.sub), cmd.pins ?? [], cmd.inputs ?? [])
-        : sim.stepPins(Number(cmd.seconds), cmd.pins ?? [], cmd.inputs ?? []));
+        : { ...sim.stepPins(Number(cmd.seconds), cmd.pins ?? [], cmd.inputs ?? []), display: sim.display() });
       break;
     case 'stats':
       if (!sim) throw new Error('nothing loaded');

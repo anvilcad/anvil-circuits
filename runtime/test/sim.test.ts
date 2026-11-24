@@ -246,3 +246,15 @@ test('sub-steps in one call equal the same number of separate 1 ms steps', () =>
   assert.throws(() => b.stepPinsSub(0.0215, 0.001, ['9']), /whole multiple/);
   assert.throws(() => b.stepPinsSub(0.001, 0.0001, ['9']), /sub must be/);
 });
+
+test('lockstep replies carry what the app would draw: serial since the last call, LEDs', () => {
+  const w: Wiring = { parts: [uno, { id: 'led', type: 'wokwi-led' }],
+    wires: [{ id: 'a', from: 'uno:13', to: 'led:A' }, { id: 'b', from: 'led:C', to: 'uno:GND.1' }] };
+  const s = new Simulation(w, hex('blink'));
+  const r1 = s.stepPinsSub(0.3, 0.001, ['13']);          // blink: on for the first 500 ms
+  assert.match(r1.display.serial, /^on\r\n$/);
+  assert.equal(r1.display.leds.led, 1);
+  const r2 = s.stepPinsSub(0.4, 0.001, ['13']);          // 0.3-0.7 s: on until 0.5, then off
+  assert.match(r2.display.serial, /^off\r\n$/);           // only what is new since the last call
+  assert.ok(Math.abs(r2.display.leds.led - 0.5) < 0.01, `led ${r2.display.leds.led}`);
+});

@@ -103,6 +103,7 @@ class Service:
             "sim.pins": self.sim_pins,
             "sim.expect": self.sim_expect,
             "sim.script": self.sim_script,
+            "sim.inputs": self.sim_inputs,
             "sim.stats": self.sim_stats,
             "power.table": self.power_table,
             "link.plan": self.link_plan,
@@ -456,6 +457,13 @@ class Service:
             await run.send({"op": "start", "speed": speed})
         self.sim = run
         return {"run_id": run.run_id, "board": w.doc["board"]}
+
+    async def sim_inputs(self, wiring: str | None = None) -> list[dict[str, Any]]:
+        """The controls a running simulation of this diagram accepts, per part."""
+        from .wiring import CONTROLS
+        w = self._wiring(wiring)
+        return [{"part": p["id"], "type": p["type"], "controls": CONTROLS[p["type"]]}
+                for p in w.doc["parts"] if p["type"] in CONTROLS]
 
     async def sim_pause(self) -> dict[str, Any]:
         await self._need_sim().send({"op": "pause"})

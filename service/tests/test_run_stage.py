@@ -350,6 +350,11 @@ def test_lockstep_step_over_rpc(fixture_project, tmp_path) -> None:
                 assert len(r["steps"]) == 20 and abs(r["t_sim"] - 0.6) < 1e-6
                 assert r["steps"][-1]["pins"]["9"]["last_pulse_us"] is not None
                 print(f"with sub=1 ms in 20 ms calls: {per_ms:.2f} ms of wall per 1 ms simulated")
+                assert "display" in r and "serial" in r["display"]
+                await call("wiring.op", op="part.add", part={"id": "b1", "type": "wokwi-pushbutton"})
+                ins = (await call("sim.inputs"))["result"]
+                assert ins == [{"part": "b1", "type": "wokwi-pushbutton",
+                                "controls": [{"control": "pressed", "kind": "bool"}]}], ins
                 bad = await call("sim.step", seconds=0.0215, sub=0.001, pins=["9"])
                 assert "whole multiple" in bad["error"]["message"]
                 r = await call("sim.step", seconds=0.001, pins=["99"])
