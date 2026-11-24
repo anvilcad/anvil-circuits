@@ -82,3 +82,76 @@ def test_spice_run_on_given_netlist() -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_sessions_are_isolated(fixture_project, tmp_path) -> None:
+    """The app and the agent share circuitsd: one opening a project or running a
+    simulation must not switch or stop the other's."""
+    import shutil as sh
+    from anvil_circuits import firmware
+    try:
+        firmware.arduino_cli()
+    except firmware.FirmwareError:
+        import pytest
+        pytest.skip("arduino-cli not installed")
+    pa, pb = tmp_path / "a", tmp_path / "b"
+    sh.copytree(fixture_project("pic_programmer"), pa)
+    sh.copytree(fixture_project("pic_programmer"), pb)
+    blink = ("void setup(){pinMode(13,OUTPUT);Serial.begin(115200);}\n"
+             "void loop(){digitalWrite(13,HIGH);Serial.println(\"on\");delay(200);"
+             "digitalWrite(13,LOW);delay(200);}\n")
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7892))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7892") as a, connect("ws://127.0.0.1:7892") as b:
+                seq = {"n": 0}
+                inbox: dict = {a: [], b: []}
+
+                async def call(ws, m: str, **p: object) -> dict:
+                    seq["n"] += 1
+                    i = seq["n"]
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 120))
+                        if r.get("id") == i:
+                            return r
+                        inbox[ws].append(r)
+
+                assert (await call(a, "project.open", path=str(pa)))["result"]["root"] == str(pa)
+                assert (await call(b, "project.open", path=str(pb)))["result"]["root"] == str(pb)
+                assert (await call(a, "project.get"))["result"]["root"] == str(pa)
+                for ws in (a, b):
+                    await call(ws, "wiring.op", op="part.add", part={"id": "uno", "type": "wokwi-arduino-uno"})
+                    await call(ws, "fw.write", name="blink", file="blink.ino", text=blink)
+                await call(a, "sim.start", firmware="blink")
+                r = (await call(b, "sim.script", firmware="blink", seconds=0.5))["result"]
+                assert r["t_sim"] >= 0.5
+                # A's run survived B's script and its frames went to A only
+                r = (await call(a, "sim.expect", serial="on", timeout_s=2))["result"]
+                assert r["passed"]
+                b_frames = [m for m in inbox[b] if m.get("method") == "sim.frame"]
+                a_frames = [m for m in inbox[a] if m.get("method") == "sim.frame"]
+                assert a_frames and all(m["params"]["run_id"] != a_frames[0]["params"]["run_id"]
+                                        for m in b_frames)
+                await call(a, "sim.stop")
+                # a file change notifies only the session that has that project open
+                inbox[a].clear(); inbox[b].clear()
+                f = pb / "pic_programmer.kicad_pcb"
+                f.write_text(f.read_text().replace('(property "Reference" "R1"',
+                                                   '(property "Reference" "R9"', 1))
+                # B may still get trailing frames of its own (stopped) script first
+                msg = {}
+                for _ in range(50):
+                    msg = json.loads(await asyncio.wait_for(b.recv(), 5))
+                    if msg.get("method") != "sim.frame":
+                        break
+                assert msg.get("method") == "doc.changed", msg
+                await asyncio.sleep(1.0)
+                await call(a, "project.get")
+                assert not [m for m in inbox[a] if m.get("method") == "doc.changed"]
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

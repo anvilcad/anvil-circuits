@@ -12,6 +12,7 @@ so one slow export never stalls frames or other clients.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import re
 import sys
@@ -41,10 +42,33 @@ class RpcError(Exception):
 Handler = Callable[..., Awaitable[Any]]
 
 
+class Session:
+    """One client connection's view: which project it has open, its running
+    simulation and the duties of its last run.
+
+    Several clients share one circuitsd (the app, the ask agent, the CLI), so
+    none of this may be global: the agent opening its own copy of a project, or
+    running sim.script, must not switch or stop what the user's app is showing.
+    Sessions on the same project share the Project (one file watcher) and its
+    wiring documents (they are files; undo must see every edit).
+    """
+
+    def __init__(self, ws: ServerConnection | None, root: Path | None = None) -> None:
+        self.ws = ws
+        self.client = "ui"
+        self.root = root
+        self.sim: Run | None = None
+        self.last_stats: dict[str, Any] | None = None
+
+
 class Service:
     def __init__(self) -> None:
-        self.project: Project | None = None
-        self.clients: dict[ServerConnection, str] = {}
+        self.projects: dict[Path, Project] = {}
+        self.wirings_by_root: dict[Path, dict[str, Wiring]] = {}
+        self.sessions: dict[ServerConnection, Session] = {}
+        self.default = Session(None)  # CLI use and `serve --project`
+        self._cur: contextvars.ContextVar[Session] = contextvars.ContextVar("session",
+                                                                           default=self.default)
         self.methods: dict[str, Handler] = {
             "circuits.hello": self.hello,
             "project.open": self.project_open,
@@ -79,11 +103,44 @@ class Service:
             "sim.stats": self.sim_stats,
             "power.table": self.power_table,
         }
-        self.wirings: dict[str, Wiring] = {}
-        self.sim: Run | None = None
-        self.last_stats: dict[str, Any] | None = None  # pin duties of the last run
+
         self.runs: dict[str, dict[str, Any]] = {}
         self._run_seq = 0
+
+    # -- sessions ----------------------------------------------------------
+    @property
+    def session(self) -> Session:
+        return self._cur.get()
+
+    @property
+    def project(self) -> Project | None:
+        r = self.session.root
+        return self.projects.get(r) if r else None
+
+    @project.setter
+    def project(self, p: Project) -> None:  # used by the CLI
+        self.projects[p.root] = p
+        self.session.root = p.root
+
+    @property
+    def wirings(self) -> dict[str, Wiring]:
+        return self.wirings_by_root.setdefault(self.need_project().root, {})
+
+    @property
+    def sim(self) -> Run | None:
+        return self.session.sim
+
+    @sim.setter
+    def sim(self, run: Run | None) -> None:
+        self.session.sim = run
+
+    @property
+    def last_stats(self) -> dict[str, Any] | None:
+        return self.session.last_stats
+
+    @last_stats.setter
+    def last_stats(self, v: dict[str, Any] | None) -> None:
+        self.session.last_stats = v
 
     # -- plumbing ----------------------------------------------------------
     def need_project(self) -> Project:
@@ -91,13 +148,25 @@ class Service:
             raise RpcError("validation", "no project open; call project.open first")
         return self.project
 
+    async def _send(self, sess: Session, msg: str) -> None:
+        if sess.ws is None:
+            return
+        try:
+            await sess.ws.send(msg)
+        except Exception:
+            self.sessions.pop(sess.ws, None)
+
     async def notify(self, method: str, params: dict[str, Any]) -> None:
+        """To the session this work belongs to (the context carries it into tasks)."""
+        await self._send(self.session, json.dumps({"jsonrpc": "2.0", "method": method,
+                                                   "params": params}))
+
+    async def notify_project(self, root: Path, method: str, params: dict[str, Any]) -> None:
+        """To every session that has this project open (file changes, wiring edits)."""
         msg = json.dumps({"jsonrpc": "2.0", "method": method, "params": params})
-        for ws in list(self.clients):
-            try:
-                await ws.send(msg)
-            except Exception:
-                self.clients.pop(ws, None)
+        for sess in list(self.sessions.values()):
+            if sess.root == root:
+                await self._send(sess, msg)
 
     async def handle(self, ws: ServerConnection, raw: str) -> str | None:
         try:
@@ -131,31 +200,46 @@ class Service:
         return None if rid is None else json.dumps({"jsonrpc": "2.0", "id": rid, "result": result})
 
     async def connection(self, ws: ServerConnection) -> None:
-        self.clients[ws] = "ui"
+        sess = Session(ws, self.default.root)  # starts on the project `serve --project` opened
+        self.sessions[ws] = sess
+        self._cur.set(sess)  # this handler's task (and tasks it creates) see this session
         try:
             async for raw in ws:
                 reply = await self.handle(ws, raw if isinstance(raw, str) else raw.decode())
                 if reply is not None:
                     await ws.send(reply)
         finally:
-            self.clients.pop(ws, None)
+            self.sessions.pop(ws, None)
+            if sess.sim is not None:  # a client that goes away takes its simulation with it
+                await sess.sim.stop()
 
     async def watch(self, interval: float = 0.5) -> None:
         while True:
             await asyncio.sleep(interval)
-            if self.project is None:
-                continue
-            for ev in await asyncio.to_thread(self.project.changed):
-                await self.notify("doc.changed", ev)
+            open_roots = {s.root for s in self.sessions.values()} | {self.default.root}
+            for root, proj in list(self.projects.items()):
+                if root not in open_roots:
+                    del self.projects[root]  # nobody has it open any more
+                    self.wirings_by_root.pop(root, None)
+                    continue
+                for ev in await asyncio.to_thread(proj.changed):
+                    await self.notify_project(root, "doc.changed", ev)
 
     # -- methods -----------------------------------------------------------
     async def hello(self, ws: ServerConnection, client: str = "ui") -> dict[str, Any]:
-        self.clients[ws] = client
+        self.session.client = client
         return {"service": "anvil-circuits", "version": __version__, "contract": 0}
 
     async def project_open(self, path: str) -> dict[str, Any]:
-        self.project = await asyncio.to_thread(Project.open_file, path)
-        return self.project.info()
+        proj = await asyncio.to_thread(Project.open_file, path)
+        if proj.root in self.projects:  # already open in another session: share it
+            proj = self.projects[proj.root]
+        self.projects[proj.root] = proj
+        if self.sim is not None and self.session.root != proj.root:
+            await self.sim.stop()  # a run belongs to the project it was started on
+            self.sim = None
+        self.session.root = proj.root
+        return proj.info()
 
     async def project_get(self) -> dict[str, Any]:
         return self.need_project().info()
@@ -278,19 +362,22 @@ class Service:
     async def wiring_op(self, op: str, name: str | None = None, **args: Any) -> dict[str, Any]:
         w = self._wiring(name)
         out = w.apply(op, **args)
-        await self.notify("wiring.changed", {"name": w.doc["name"], "revision": out["revision"]})
+        await self.notify_project(self.need_project().root, "wiring.changed",
+                                  {"name": w.doc["name"], "revision": out["revision"]})
         return out
 
     async def wiring_undo(self, name: str | None = None) -> dict[str, Any]:
         w = self._wiring(name)
         out = w.undo()
-        await self.notify("wiring.changed", {"name": w.doc["name"], "revision": out["revision"]})
+        await self.notify_project(self.need_project().root, "wiring.changed",
+                                  {"name": w.doc["name"], "revision": out["revision"]})
         return out
 
     async def wiring_redo(self, name: str | None = None) -> dict[str, Any]:
         w = self._wiring(name)
         out = w.redo()
-        await self.notify("wiring.changed", {"name": w.doc["name"], "revision": out["revision"]})
+        await self.notify_project(self.need_project().root, "wiring.changed",
+                                  {"name": w.doc["name"], "revision": out["revision"]})
         return out
 
     # -- firmware -------------------------------------------------------------
@@ -552,7 +639,7 @@ def _error(rid: Any, code: int, message: str, kind: str,
 async def run(host: str = "127.0.0.1", port: int = PORT, project: str | None = None) -> None:
     svc = Service()
     if project:
-        await svc.project_open(project)
+        await svc.project_open(project)  # default session; new connections start on it
     async with serve(svc.connection, host, port, max_size=64 * 2**20):
         print(f"anvil-circuits: listening on ws://{host}:{port}", file=sys.stderr, flush=True)
         await svc.watch()
