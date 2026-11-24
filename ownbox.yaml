@@ -7,7 +7,7 @@ install:
   platforms: [linux]
   setup:
     linux:
-      - uv sync --project service --frozen
+      - uv sync --project service --frozen --no-dev
       # KiCad (extracted AppImage, checksum-verified), ngspice (built from
       # source), arduino-cli + AVR core; the ESP32 emulator build is asked
       # for on a TTY and skipped under --yes. All under $ANVIL_CIRCUITS_HOME.
@@ -15,7 +15,7 @@ install:
       - scripts/unit.sh install
   update:
     linux:
-      - uv sync --project service --frozen
+      - uv sync --project service --frozen --no-dev
       # Reinstalls only components whose pinned version changed. User
       # projects live outside $ANVIL_CIRCUITS_HOME and are never touched.
       - scripts/tools.sh update

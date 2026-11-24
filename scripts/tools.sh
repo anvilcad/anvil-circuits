@@ -50,7 +50,7 @@ fetch() {  # fetch URL SHA256 OUT
   local url=$1 sum=$2 out=$3
   if [ -f "$out" ] && echo "$sum  $out" | sha256sum -c --quiet 2>/dev/null; then return 0; fi
   log "downloading $(basename "$out")"
-  curl -fL --retry 3 -o "$out.part" "$url"
+  curl -fsSL --retry 3 -o "$out.part" "$url"
   if [ "$sum" != "-" ]; then
     echo "$sum  $out.part" | sha256sum -c --quiet || { rm -f "$out.part"; log "checksum mismatch: $url"; return 1; }
   fi
@@ -73,9 +73,15 @@ kicad() {
   # Extracted, not run as an AppImage: each AppImage call mounts its image
   # with dwarfs, and that process alone held 1.03 GB RSS per kicad-cli call
   # (measured 2026-11-24). Extracted it is 1.7 GB of disk and no FUSE.
-  rm -rf "$d/app.new" "$d/squashfs-root"
-  (cd "$d" && capped "$CAP_KICAD" "$img" --appimage-extract >/dev/null)
-  mv "$d/squashfs-root" "$d/app.new"
+  rm -rf "$d/app.new" "$d/squashfs-root" "$d/AppDir"
+  # The AppImage runtime (uruntime, DwarFS) defaults to a 1 GiB block cache;
+  # that alone got the extraction OOM-killed under a 1G cap (2026-11-24).
+  (cd "$d" && DWARFS_CACHESIZE=256M DWARFS_WORKERS=2 \
+     capped "$CAP_KICAD" "$img" --appimage-extract >/dev/null)
+  # uruntime extracts into AppDir/ and leaves squashfs-root as a symlink to it
+  local out="$d/squashfs-root"
+  [ -L "$out" ] && out="$d/$(readlink "$out" | sed 's#^\./##')"
+  mv "$out" "$d/app.new" && rm -f "$d/squashfs-root"
   rm -rf "$d/app.old"; [ -d "$d/app" ] && mv "$d/app" "$d/app.old"
   mv "$d/app.new" "$d/app" && rm -rf "$d/app.old" "$img" "$d/KiCad.AppImage"
   echo "$v" > "$d/VERSION"
