@@ -37,3 +37,24 @@ def test_bad_source_is_refused() -> None:
     from anvil_circuits.server import RpcError
     with pytest.raises(RpcError):
         asyncio.run(s.power_table(source="max"))
+
+
+def test_unmodelled_parts_are_dropped_and_named() -> None:
+    """exo-trial F18: KiCad writes `U2 __U2` for a part with no SPICE model, and ngspice
+    then fails with only 'fatal error'."""
+    from anvil_circuits.power import strip_unmodelled
+    nl = ".title t\nU2 __U2\nM1 __M1\nR1 /A GND 1k\nV1 /A GND DC 5\n.end\n"
+    clean, refs = strip_unmodelled(nl)
+    assert refs == ["U2", "M1"]
+    assert "__" not in clean and "R1 /A GND 1k" in clean
+
+
+def test_ngspice_error_names_the_part() -> None:
+    from anvil_circuits import spice
+    try:
+        spice.run(spice.prepare("* t\nV1 a 0 5\nR1 a b 1k\nM1 b a 0 0 IRF540\n.end\n", [".op"]))
+    except spice.SpiceError as e:
+        msg = str(e)
+    else:
+        raise AssertionError("ngspice accepted a MOSFET without a model")
+    assert "M1 b a 0 0 IRF540" in msg and "SPICE model" in msg and "fatal error" not in msg

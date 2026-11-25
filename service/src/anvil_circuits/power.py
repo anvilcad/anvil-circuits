@@ -88,9 +88,36 @@ def _arduino_pin(name: str) -> str:
     return m.group(1) if m else name
 
 
+_NO_MODEL = re.compile(r"^(\S+)\s+__(\S+)\s*$")
+
+
+def strip_unmodelled(netlist: str) -> tuple[str, list[str]]:
+    """KiCad writes `U2 __U2` (no nodes) for a symbol with no SPICE model: no Sim.*
+    fields and a reference that is not R/C/L/V/I. ngspice fails on such a line with
+    only "fatal error". Drop them (the part is then an open circuit, exactly as if it
+    were excluded from simulation) and return their references."""
+    keep, refs = [], []
+    for line in netlist.splitlines():
+        m = _NO_MODEL.match(line.strip())
+        if m and m.group(1).upper() == m.group(2).upper():
+            refs.append(m.group(2))
+            continue
+        keep.append(line)
+    return "\n".join(keep) + "\n", refs
+
+
+BASIS_NOTES = {
+    "run": "ngspice operating points weighted by pin duty from the firmware run; "
+           "no switching losses or ripple",
+    "worst": "ngspice operating point with every MCU output pin high (duty 1)",
+    "spice": "ngspice operating point with every MCU pin low (no firmware run); "
+             "loads switched by the MCU are off",
+}
+
+
 def run_power(netlist: str, sheets: list[Any], duty: dict[str, float],
               supplies: dict[str, float], cwd: Path | None = None,
-              max_switching: int = 6) -> dict[str, Any]:
+              max_switching: int = 6, basis: str = "run") -> dict[str, Any]:
     """Average device power for the circuit around the MCU, given pin duties.
 
     netlist: KiCad's SPICE netlist with the MCU module excluded from simulation.
@@ -99,6 +126,7 @@ def run_power(netlist: str, sheets: list[Any], duty: dict[str, float],
     supplies: net -> volts for external supplies (e.g. {"+12V": 12}).
     """
     mcu, board = _mcu_symbol(sheets)
+    netlist, unmodelled = strip_unmodelled(netlist)
     vlogic = DATA["boards"][board]["logic_V"]
     fixed: dict[str, float] = dict(supplies)
     rails: dict[str, float] = {}  # nets the MCU board itself supplies (its regulator)
@@ -161,11 +189,9 @@ def run_power(netlist: str, sheets: list[Any], duty: dict[str, float],
     for name, p in totals.items():
         if name.startswith("VSRC"):
             continue
-        devices[name.removeprefix("X")] = {
-            "P_W": p, "basis": "run",
-            "notes": "ngspice operating points weighted by pin duty from the firmware run; "
-                     "no switching losses or ripple"}
-    return {"devices": devices, "states": states, "switching": dict(switching),
+        devices[name.removeprefix("X")] = {"P_W": p, "basis": basis, "notes": BASIS_NOTES[basis]}
+    return {"devices": devices, "unmodelled": unmodelled, "states": states,
+            "switching": dict(switching),
             "fixed_V": fixed, "rails": rails, "board": board, "mcu_ref": mcu["id"],
             "board_load_mA": board_mA}
 
@@ -181,12 +207,13 @@ def all_pins_high(project: Any) -> dict[str, float]:
 
 
 def table(project: Any, duty: dict[str, float] | None, supplies: dict[str, float],
-          board_supply_net: str | None = None) -> dict[str, Any]:
+          board_supply_net: str | None = None, basis: str = "run") -> dict[str, Any]:
     """Full power table for a project: the circuit (run basis if duties are given,
     else all pins low) plus the board (estimate basis)."""
     nl = project.netlist()
     sheets = [read_sheet(f, nl.pin_nets, project.name) for f in project.sheet_files()]
-    res = run_power(project.spice_netlist(), sheets, duty or {}, supplies, cwd=project.root)
+    res = run_power(project.spice_netlist(), sheets, duty or {}, supplies, cwd=project.root,
+                    basis=basis)
     # current the circuit draws from the MCU board (its rail pins and its GPIOs) loads
     # its regulator
     load = res["board_load_mA"]
@@ -194,7 +221,33 @@ def table(project: Any, duty: dict[str, float] | None, supplies: dict[str, float
     board = estimate(res["board"], vin, load_5V_mA=max(0.0, load))
     out = {f"{res['mcu_ref']}/{k}": v for k, v in board.items()}
     out.update(res["devices"])
+    # Every part in the schematic gets a row: parts we could not estimate say why,
+    # instead of silently missing from the table.
+    skipped: list[str] = []
+    for sh in sheets:
+        for sym in sh.symbols:
+            ref = sym["id"]
+            if sym["kind"] != "part" or ref == res["mcu_ref"] or ref in out:
+                continue
+            if ref in res["unmodelled"]:
+                why = ("no SPICE model (no Sim.* fields in KiCad); left open in the simulation, "
+                       "so current through it is not counted anywhere")
+            elif sym["exclude_from_sim"]:
+                why = "excluded from simulation in the schematic"
+            else:
+                continue
+            out[ref] = {"P_W": None, "basis": "not estimated", "value": sym["value"],
+                        "lib_id": sym["lib_id"], "notes": why}
+            skipped.append(ref)
+    warnings = []
+    if skipped:
+        warnings.append(f"{len(skipped)} part(s) not estimated: {', '.join(sorted(skipped))}. "
+                        "The total excludes them. Give a part a SPICE model (KiCad Simulation "
+                        "Model dialog) to include it.")
     return {"components": out, "duty": duty or {}, "states": res["states"],
+            "not_estimated": sorted(skipped), "warnings": warnings,
             "supplies": supplies, "board": res["board"],
-            "notes": "basis per component: 'run' = circuit from the firmware run, "
-                     "'estimate' = board chips from datasheet currents"}
+            "notes": "basis per component: 'run' = circuit weighted by the firmware run's pin "
+                     "duties, 'spice' = circuit with MCU pins low, 'worst' = all MCU outputs "
+                     "high, 'estimate' = board chips from datasheet currents, 'not estimated' "
+                     "= no model or excluded (P_W null)"}

@@ -120,8 +120,12 @@ def plan(board_file: Path, link_id: str, power: dict[str, Any],
     # power per footprint ref: module sub-parts ("A1/LM1117...") sum into "A1"
     per_ref: dict[str, dict[str, Any]] = {}
     fps = {f["id"]: f for f in b.footprints}
+    unestimated: dict[str, str] = {}
     for key, comp in power.get("components", {}).items():
         ref = key.split("/")[0]
+        if comp.get("P_W") is None:  # power.table's "not estimated" rows (no model / excluded)
+            unestimated[ref] = f"not estimated: {comp.get('notes', '')}"
+            continue
         # SPICE element names carry a type letter KiCad adds (TH1 -> RTH1, Q1 -> XQ1)
         if ref not in fps and ref[1:] in fps:
             ref = ref[1:]
@@ -131,7 +135,7 @@ def plan(board_file: Path, link_id: str, power: dict[str, Any],
         e["items"].append(key)
     parameters: dict[str, dict[str, Any]] = {}
     basis: dict[str, str] = {}
-    skipped: dict[str, str] = {}
+    skipped: dict[str, str] = {r: why for r, why in unestimated.items() if r not in per_ref}
     for ref, e in sorted(per_ref.items()):
         fp = fps.get(ref)
         if fp is None:
@@ -322,7 +326,7 @@ def run_stage_coupling(temps: dict[str, Any], power: dict[str, Any], sensor: str
     their effect into the heater's coefficient at today's operating point.
     """
     t = temps.get("components", {}).get(sensor, {}).get("T_mean_C")
-    ph = sum(c["P_W"] for k, c in power.get("components", {}).items()
+    ph = sum(c["P_W"] or 0.0 for k, c in power.get("components", {}).items()
              if k.split("/")[0] in (heater, "R" + heater, "X" + heater))
     if t is None or ph <= 0:
         return None

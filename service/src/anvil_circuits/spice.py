@@ -245,6 +245,30 @@ def read_raw(data: bytes) -> list[Plot]:
     return plots
 
 
+def _cause(log: str, prepared: Prepared) -> str:
+    """The lines that say WHY: ngspice puts the culprit on the line after "Error on line
+    N:" or after "unknown subckt", and reports the netlist line by number. Net names are
+    mapped back from our n1..nN renaming, and the offending netlist line is quoted."""
+    lines = [ln.strip() for ln in log.splitlines()]
+    out: list[str] = []
+    for i, ln in enumerate(lines):
+        if "rror" not in ln or "fatal error in ngspice" in ln or "circuit not parsed" in ln:
+            continue
+        out.append(ln)
+        if ln.endswith(":") and i + 1 < len(lines) and lines[i + 1]:
+            out.append(lines[i + 1])
+        m = re.search(r"line(?: no\.)? (\d+)", ln + " " + (lines[i + 1] if i + 1 < len(lines) else ""))
+        src = prepared.text.splitlines()
+        if m and 0 < int(m.group(1)) <= len(src):
+            out.append(f"netlist line {m.group(1)}: {src[int(m.group(1)) - 1].strip()}")
+    back = {v: k for k, v in prepared.to_safe.items()}
+    if any("unknown subckt" in o or "Error on line" in o or "model" in o.lower() for o in out):
+        out.append("usually a part without a SPICE model: give it one (KiCad: Simulation "
+                   "Model dialog) or set 'exclude from simulation' on it")
+    text = "; ".join(dict.fromkeys(out))[:1400] or log[-800:]
+    return re.sub(r"\b(n\d+)\b", lambda m: back.get(m.group(1), m.group(1)), text)
+
+
 def run(prepared: Prepared, timeout: float = 120, cwd: str | Path | None = None
         ) -> tuple[list[Plot], str]:
     with tempfile.TemporaryDirectory(prefix="ac-spice-") as d:
@@ -255,8 +279,7 @@ def run(prepared: Prepared, timeout: float = 120, cwd: str | Path | None = None
                            cwd=cwd or d, env=_env())
         log = p.stdout + p.stderr
         if p.returncode != 0 or not raw.exists():
-            errs = [l for l in log.splitlines() if "rror" in l][:10]
-            raise SpiceError(f"ngspice failed ({p.returncode}): " + ("; ".join(errs) or log[-800:]))
+            raise SpiceError(f"ngspice failed ({p.returncode}): " + _cause(log, prepared))
         return read_raw(raw.read_bytes()), log
 
 

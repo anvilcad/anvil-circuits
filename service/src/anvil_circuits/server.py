@@ -671,7 +671,8 @@ class Service:
             duty = await asyncio.to_thread(power.all_pins_high, p)
         try:
             res = await asyncio.to_thread(power.table, p, duty if source in ("run", "worst") else {},
-                                          supplies or {}, board_supply_net)
+                                          supplies or {}, board_supply_net,
+                                          {"run": "run", "estimate": "spice", "worst": "worst"}[source])
         except power.PowerError as e:
             raise RpcError("validation", str(e)) from None
         res["source"] = source
