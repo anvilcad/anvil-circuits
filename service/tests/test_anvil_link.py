@@ -1,8 +1,10 @@
 """Board -> anvil parts, power -> heat, temperatures back, against a real engine.
 
-Needs an anvil engine with link support and max(field, part) in study equations
-(contract sections 40 and 50, engine 520afaa or later) at $ANVIL_CIRCUITS_TEST_ENGINE, e.g. ws://127.0.0.1:7978, started from a
-pinned copy of anvil, never the shared one: the test calls project.new on it.
+Opt-in: ANVIL_CIRCUITS_LINK_TESTS=1. The test starts the INSTALLED anvil engine (ownbox's
+~/.local/share/ownbox/tools/anvil; versioned, what users run) on a free port above 18000 with
+a throwaway ANVIL_DATA, so its project.new and autosave never touch real data, and stops it
+afterwards. ANVIL_CIRCUITS_TEST_ENGINE=ws://... uses an engine you started yourself instead.
+Never point it at a shared engine: the test calls project.new.
 """
 
 from __future__ import annotations
@@ -11,6 +13,9 @@ import asyncio
 import json
 import os
 import shutil
+import socket
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -19,9 +24,57 @@ from websockets.asyncio.client import connect
 from anvil_circuits import anvil_link
 from anvil_circuits.server import run
 
-ENGINE = os.environ.get("ANVIL_CIRCUITS_TEST_ENGINE")
+ENGINE = os.environ.get("ANVIL_CIRCUITS_TEST_ENGINE", "")
+INSTALLED = Path.home() / ".local/share/ownbox/tools/anvil/engine/.venv/bin/anvil-engine"
 HEATER = Path(__file__).resolve().parents[2] / "examples" / "heater"
-pytestmark = pytest.mark.skipif(not ENGINE, reason="set ANVIL_CIRCUITS_TEST_ENGINE to a private engine")
+pytestmark = pytest.mark.skipif(not (ENGINE or os.environ.get("ANVIL_CIRCUITS_LINK_TESTS")),
+                                reason="opt-in: ANVIL_CIRCUITS_LINK_TESTS=1 (starts the installed engine)")
+
+
+def _free_port() -> int:
+    for port in range(18100, 18400):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    raise RuntimeError("no free port in 18100-18399")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def engine(tmp_path_factory):
+    global ENGINE
+    if os.environ.get("ANVIL_CIRCUITS_TEST_ENGINE"):
+        yield ENGINE
+        return
+    if not INSTALLED.exists():
+        pytest.skip(f"anvil is not installed through ownbox ({INSTALLED})")
+    port = _free_port()
+    data = tmp_path_factory.mktemp("anvil-data")
+    log = open(data / "engine.log", "w")
+    cmd = [str(INSTALLED), "serve", "--port", str(port)]
+    if shutil.which("systemd-run"):
+        cmd = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=3G",
+               "-p", "MemorySwapMax=0"] + cmd
+    proc = subprocess.Popen(cmd, env=dict(os.environ, ANVIL_DATA=str(data)),
+                            stdout=log, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(120):
+            if proc.poll() is not None:
+                pytest.fail(f"engine exited ({proc.returncode}); see {data / 'engine.log'}")
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.5)
+        else:
+            pytest.fail(f"engine did not listen on {port} in 60 s")
+        ENGINE = f"ws://127.0.0.1:{port}"
+        yield ENGINE
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log.close()
 
 
 def test_plan_geometry_is_on_the_board() -> None:

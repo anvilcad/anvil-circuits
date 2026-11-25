@@ -15,11 +15,11 @@ The repo is pushed to main and is installed through ownbox as the user unit
 | 2 SPICE + power | done | ngspice 47 runs as a capped batch process. Power per device is sum(V*I), and every run reports the Tellegen balance. |
 | 3 Run stage, AVR | done | avr8js Uno/Nano: LED (PWM-correct), button, pot, servo, SSD1306, NTC, heater module (first-order thermal). |
 | 4 firmware | done | arduino-cli builds with file:line diagnostics. MicroPython (Pico, ESP32) gets a syntax check. |
-| 5 link to anvil | done | link.plan / push / study_template / temperatures (max + mean per part), plus stale marking. Tested against a private engine exported at anvil 520afaa. |
+| 5 link to anvil | done | link.plan / push / study_template / temperatures (max + mean per part), plus stale marking. Tested against the installed anvil engine (8805672, 2026-11-25); first proven on a 520afaa export. |
 | 6 ESP32 + RP2040 | done | rp2040js + MicroPython. ESP32 runs on lcgamboa's QEMU fork (pinned fac9a46) via esp32-host. Limits are in PLAN section 8. |
 | 7 ownbox | done | fresh install, update and remove proven (real and sandboxed; see the end of this file). |
 
-Tests: service 31 pass, plus 2 that need a private engine and 35 that need the KiCad demo sweep. Runtime 16 pass.
+Tests (2026-11-25): service 42 pass, plus 3 link tests (opt-in, start the installed engine) and 35 that need the KiCad demo sweep. Runtime 23 pass.
 
 ## Added after the night (2026-11-24, afternoon and evening)
 
@@ -58,13 +58,12 @@ Readers checked against KiCad 9:
 
 - Running: only the `anvil-circuits` user unit (intended; capped at 512M; children capped
   by systemd-run).
-- Not running: the private test engine (export of anvil 520afaa with its venv, about 1 GB, at
-  `/mnt/anvil/ac-home/anvil-520afaa`; materials DB at `/mnt/anvil/ac-home/anvil-data`).
-  Restart for the link tests:
-  `cd /mnt/anvil/ac-home/anvil-520afaa/engine && ANVIL_DATA=/mnt/anvil/ac-home/anvil-data .venv/bin/anvil-engine serve --port 7978`,
-  then run with `ANVIL_CIRCUITS_TEST_ENGINE=ws://127.0.0.1:7978`. Delete it when a newer
-  pinned export replaces it.
-- Tool home: `/mnt/anvil/ac-home` (KiCad extracted, ngspice, arduino, MicroPython,
+- Link tests (opt-in, `ANVIL_CIRCUITS_LINK_TESTS=1`) start the INSTALLED anvil engine
+  (`~/.local/share/ownbox/tools/anvil`) themselves, on a free port above 18100 with a throwaway
+  `ANVIL_DATA`, and stop it afterwards: 3 pass in 11 s against anvil 8805672 (2026-11-25).
+  The private 520afaa export was deleted that day (manager-18's call). Never point the tests
+  at a shared engine: they call project.new.
+- Tool home: `/mnt/anvil/ac-home` (KiCad extracted, ngspice, arduino with the AVR and Pico cores, MicroPython,
   esp32-host plus its 1.6 GB QEMU build cache); `~/.local/share/anvil-circuits` symlinks to it.
 
 ## Things worth knowing (each found the hard way)
