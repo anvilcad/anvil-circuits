@@ -417,3 +417,59 @@ def test_trace_and_watch(fixture_project, tmp_path) -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_pico_arduino_run(tmp_path) -> None:
+    """F17: an Arduino sketch built with arduino-pico runs on the emulated Pico; Serial is
+    USB CDC, and the first byte the sketch reads is what was sent (no REPL kick)."""
+    from anvil_circuits.paths import home
+    if not (home() / "arduino" / "rp2040.VERSION").exists():
+        pytest.skip("arduino-pico core not installed (scripts/tools.sh install pico_arduino)")
+    proj = tmp_path / "p"
+    (proj / "wiring").mkdir(parents=True)
+    (proj / "p.kicad_pro").write_text("{}")
+    (proj / "wiring" / "pico.wiring.json").write_text(json.dumps({
+        "parts": [{"type": "wokwi-pi-pico", "id": "pico"}, {"type": "wokwi-led", "id": "led"}],
+        "wires": [["pico:GP15", "led:A"], ["led:C", "pico:GND.1"]]}))
+    sketch = """void setup(){ Serial.begin(115200); pinMode(15, OUTPUT); delay(200); Serial.println("hello"); }
+void loop(){ digitalWrite(15, HIGH); delay(100); digitalWrite(15, LOW); delay(100);
+  while (Serial.available()) { int c = Serial.read(); Serial.print("got:"); Serial.println(c); } }
+"""
+
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=7889))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect("ws://127.0.0.1:7889", max_size=2**26) as ws:
+                n = 0
+
+                async def call(m: str, **p: object) -> dict:
+                    nonlocal n
+                    n += 1
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}))
+                    while True:
+                        r = json.loads(await asyncio.wait_for(ws.recv(), 300))
+                        if r.get("id") == n:
+                            return r
+
+                await call("project.open", path=str(proj / "p.kicad_pro"))
+                await call("fw.write", name="pab", file="pab.ino", text=sketch)
+                r = (await call("fw.build", name="pab", board="wokwi-pi-pico"))["result"]
+                assert r["ok"], r["log"]
+                assert r["uf2"].endswith("pab.ino.uf2")
+                r = (await call("sim.script", firmware="pab", wiring="pico", seconds=2.0, build=False,
+                                expect=[{"serial": "hello"},
+                                        {"led": {"id": "led", "min": 0.4, "max": 0.6},
+                                         "from_s": 0.5}]))["result"]
+                assert r["passed"], r["expect"]
+                r = await call("sim.start", firmware="pab", wiring="pico", build=False, paused=True)
+                assert "result" in r, r
+                await call("sim.step", seconds=0.5, pins=["GP15"])
+                r = (await call("sim.step", seconds=0.5, pins=["GP15"],
+                                inputs=[{"serial": "A"}]))["result"]
+                assert "got:65" in r["display"]["serial"] and "got:13" not in r["display"]["serial"], r
+                await call("sim.stop")
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())

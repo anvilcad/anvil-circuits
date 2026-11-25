@@ -284,6 +284,28 @@ arduino() {
   log "arduino-cli $ARDUINO_CLI_VERSION with $ARDUINO_AVR_CORE installed"
 }
 
+pico_arduino() {  # earlephilhower's arduino-pico core, so Arduino sketches build for the Pico
+  local d="$H/arduino" v="$ARDUINO_RP2040_CORE" free
+  if [ -f "$d/rp2040.VERSION" ] && [ "$(cat "$d/rp2040.VERSION")" = "$v" ]; then
+    log "Arduino core for the Pico ($v) present"; return; fi
+  [ -x "$d/bin/arduino-cli" ] || arduino
+  free=$(df -Pk "$H/" | awk 'NR==2 {print int($4/1048576)}')
+  if [ -t 0 ]; then
+    tty_yes "Install the Arduino core for the Pico (lets Arduino sketches run on the Pico; ~450 MB download, ~1.9 GB on disk, ${free} GB free)?" y \
+      || { log "skipped the Pico Arduino core (later: scripts/tools.sh install pico_arduino)"; return; }
+  elif [ "$free" -lt 3 ]; then
+    log "skipped the Pico Arduino core: needs ~1.9 GB, ${free} GB free under $H (later: scripts/tools.sh install pico_arduino)"; return
+  fi
+  export ARDUINO_DIRECTORIES_DATA="$d/data" ARDUINO_DIRECTORIES_DOWNLOADS="$H/cache/arduino" \
+         ARDUINO_DIRECTORIES_USER="$d/user"
+  log "installing the Arduino core for the Pico ($v: core, ARM and RISC-V compilers, ~450 MB download)"
+  timed "pico core" "$TYPICAL_PICO_CORE_S" sh -c \
+    "'$d/bin/arduino-cli' core update-index --additional-urls '$ARDUINO_RP2040_INDEX' >/dev/null && '$d/bin/arduino-cli' core install '$v' --additional-urls '$ARDUINO_RP2040_INDEX' >/dev/null" \
+    || { log "Pico Arduino core install failed"; return 1; }
+  echo "$v" > "$d/rp2040.VERSION"
+  log "Arduino core for the Pico ($v) installed"
+}
+
 esp32() {
   # Version = QEMU commit + hash of our host.c, so a host change relinks.
   local d="$H/esp32" hosth
@@ -362,6 +384,7 @@ status() {
   for c in arduino firmware esp32; do
     printf '%-8s %s\n' "$c" "$(cat "$H/$c/VERSION" 2>/dev/null || echo 'not installed')"
   done
+  printf '%-8s %s\n' "pico-ard" "$(cat "$H/arduino/rp2040.VERSION" 2>/dev/null || echo 'not installed')"
   printf 'home     %s\n' "$H"
 }
 
@@ -375,7 +398,7 @@ remove() {
 
 # Guard: edits to this file have twice deleted a step function by accident
 # (firmware, then kicad); fail loudly before doing anything if one is missing.
-for f in kicad ngspice arduino firmware esp32 probe_kicad probe_ngspice write_choice progress fetch \
+for f in kicad ngspice arduino pico_arduino firmware esp32 probe_kicad probe_ngspice write_choice progress fetch \
          installed version_ge capped log tty_yes status remove; do
   declare -F "$f" >/dev/null || { echo "tools.sh: internal error: function $f is missing" >&2; exit 70; }
 done
@@ -384,7 +407,7 @@ cmd=${1:-status}; shift || true
 case $cmd in
   install|update)
     if [ $# -gt 0 ]; then for c in "$@"; do "$c"; done
-    else kicad; ngspice; arduino; firmware; esp32; fi ;;
+    else kicad; ngspice; arduino; pico_arduino; firmware; esp32; fi ;;
   status) status ;;
   remove) remove ;;
   *) echo "usage: $0 install|update [component...] | status | remove" >&2; exit 2 ;;

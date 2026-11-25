@@ -19,7 +19,7 @@ const TICK_MS = 33;
 const BUDGET_MS = 25;
 
 let sim: Simulation | null = null;
-let loaded: { wiring: Wiring; image: string | Uint8Array; script: string | null } | null = null;
+let loaded: { wiring: Wiring; image: string | Uint8Array; script: string | null; arduino: boolean } | null = null;
 let running = false;
 let speed = 1;
 let pins = false;
@@ -61,8 +61,8 @@ function handle(cmd: Record<string, any>) {
       // AVR: hex (Intel HEX text). RP2040: uf2_b64, ESP32: bin_b64; both with an optional
       // MicroPython script.
       loaded = { wiring: cmd.wiring, image: cmd.hex ?? Buffer.from(cmd.uf2_b64 ?? cmd.bin_b64, 'base64'),
-                 script: cmd.script ?? null };
-      sim = new Simulation(loaded.wiring, loaded.image, loaded.script);
+                 script: cmd.script ?? null, arduino: cmd.kind === 'arduino' };
+      sim = new Simulation(loaded.wiring, loaded.image, loaded.script, loaded.arduino);
       setRunning(false);
       emit('loaded', { board: sim.mcuId });
       break;
@@ -78,7 +78,7 @@ function handle(cmd: Record<string, any>) {
     case 'reset':
       if (!loaded) throw new Error('nothing loaded');
       sim?.stop();
-      sim = new Simulation(loaded.wiring, loaded.image, loaded.script);
+      sim = new Simulation(loaded.wiring, loaded.image, loaded.script, loaded.arduino);
       if (!running) emit('frame', sim.frame('paused', pins));
       break;
     case 'step':

@@ -21,7 +21,11 @@ from .paths import home
 
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FILE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
-FQBN = {"wokwi-arduino-uno": "arduino:avr:uno", "wokwi-arduino-nano": "arduino:avr:nano"}
+FQBN = {"wokwi-arduino-uno": "arduino:avr:uno", "wokwi-arduino-nano": "arduino:avr:nano",
+        # earlephilhower's arduino-pico core (scripts/tools.sh install pico_arduino).
+        # Its Serial is USB CDC, which the emulated Pico provides; Serial1 is UART0.
+        "wokwi-pi-pico": "rp2040:rp2040:rpipico"}
+IMAGE = {"wokwi-arduino-uno": "hex", "wokwi-arduino-nano": "hex", "wokwi-pi-pico": "uf2"}
 # Boards whose "firmware" is stock MicroPython plus the user's main.py
 MICROPYTHON = {"wokwi-pi-pico": "micropython-rpi-pico-1.29.0.uf2",
                "wokwi-esp32-devkit": "micropython-esp32-1.29.0.bin"}
@@ -96,16 +100,32 @@ def _build_micropython(src: Path, name: str, board: str) -> dict[str, Any]:
             "kind": "micropython"}
 
 
+def kind(root: Path, name: str, board: str) -> str:
+    """'micropython' or 'arduino', from what the firmware folder holds. The Pico takes
+    either: a <name>.ino sketch builds with arduino-pico, a main.py runs on MicroPython."""
+    src = _dir(root, name)
+    ino, py = (src / f"{name}.ino").exists(), (src / "main.py").exists()
+    if board in MICROPYTHON and (py and not ino or board not in FQBN):
+        return "micropython"
+    if board in FQBN:
+        return "arduino"
+    raise FirmwareError(f"no toolchain for {board}; builds for {sorted(FQBN)} (Arduino) and "
+                        f"{sorted(MICROPYTHON)} (MicroPython main.py)")
+
+
+def image_path(root: Path, name: str, board: str) -> Path:
+    return root / ".anvil-circuits" / "build" / name / f"{name}.ino.{IMAGE[board]}"
+
+
 def build(root: Path, name: str, board: str = "wokwi-arduino-uno") -> dict[str, Any]:
     src = _dir(root, name)
-    if board in MICROPYTHON:
+    if kind(root, name, board) == "micropython":
         return _build_micropython(src, name, board)
     if not (src / f"{name}.ino").exists():
-        raise FirmwareError(f"firmware/{name}/{name}.ino missing (arduino-cli needs the sketch "
-                            "file to match its folder)")
-    fqbn = FQBN.get(board)
-    if not fqbn:
-        raise FirmwareError(f"no toolchain for {board}; v1 builds for {sorted(FQBN)}")
+        alt = " or main.py (MicroPython)" if board in MICROPYTHON else ""
+        raise FirmwareError(f"firmware/{name}/{name}.ino missing{alt} (arduino-cli needs the "
+                            "sketch file to match its folder)")
+    fqbn = FQBN[board]
     out = root / ".anvil-circuits" / "build" / name
     out.mkdir(parents=True, exist_ok=True)
     exe, env = arduino_cli()
@@ -126,8 +146,13 @@ def build(root: Path, name: str, board: str = "wokwi-arduino-uno") -> dict[str, 
     ok = p.returncode == 0 and rep.get("success", True)
     res: dict[str, Any] = {"ok": bool(ok), "diagnostics": diags,
                            "log": (rep.get("compiler_err") or p.stderr or "")[-4000:]}
+    if not ok and "rp2040:rp2040" in fqbn and "platform not installed" in res["log"].lower():
+        res["log"] = ("The Arduino core for the Pico is not installed: run "
+                      "`scripts/tools.sh install pico_arduino` in the anvil-circuits checkout, "
+                      "or use a MicroPython main.py.\n" + res["log"])
     if ok:
-        hexf = out / f"{name}.ino.hex"
-        res["hex"] = str(hexf.relative_to(root))
+        img = image_path(root, name, board)
+        res[IMAGE[board]] = str(img.relative_to(root))
+        res["kind"] = "arduino"
         res["size"] = {s["name"]: s.get("size") for s in br.get("executable_sections_size") or []}
     return res

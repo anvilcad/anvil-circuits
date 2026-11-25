@@ -450,27 +450,33 @@ class Service:
             raise RpcError("validation", f"wiring {w.doc['name']!r} has no board: set \"board\" "
                                          f"to one of the board parts {boards or '(none; add one)'}")
         board_type = board_part["type"]
-        res = await self.fw_build(name, board_type) if (build or board_type in
-                                                         firmware.MICROPYTHON) else None
+        try:
+            fw_kind = firmware.kind(p.root, name, board_type)
+        except firmware.FirmwareError as e:
+            raise RpcError("validation", str(e)) from e
+        res = await self.fw_build(name, board_type) if (build or fw_kind == "micropython") \
+            else None
         if res is not None and not res["ok"]:
             raise RpcError("validation", "firmware build failed",
-                           {"diagnostics": res["diagnostics"]})
-        if board_type in firmware.MICROPYTHON:
-            import base64
+                           {"diagnostics": res["diagnostics"], "log": res.get("log", "")[-1500:]})
+        import base64
+        if fw_kind == "micropython":
             assert res is not None
             key = "bin_b64" if res["image"].endswith(".bin") else "uf2_b64"
             load = {key: base64.b64encode(Path(res["image"]).read_bytes()).decode(),
                     "script": firmware.read(p.root, name, "main.py")}
         else:
-            hexf = p.root / ".anvil-circuits" / "build" / name / f"{name}.ino.hex"
-            if not hexf.exists():
-                raise RpcError("validation", f"no build of {name}; call fw.build")
-            load = {"hex": hexf.read_text()}
+            img = firmware.image_path(p.root, name, board_type)
+            if not img.exists():
+                raise RpcError("validation", f"no build of {name} for {board_type}; call fw.build")
+            load = {"hex": img.read_text()} if img.suffix == ".hex" \
+                else {"uf2_b64": base64.b64encode(img.read_bytes()).decode(), "kind": "arduino"}
         if self.sim is not None:
             await self.sim.stop()
         self._run_seq += 1
         run = Run(f"sim-{self._run_seq:04d}", self.notify)
         run.firmware = name  # type: ignore[attr-defined]
+        run.board_type = board_type  # type: ignore[attr-defined]
         await run.start(w.doc, load)
         if not paused:  # paused: loaded and held at t = 0 for a caller that owns the clock
             await run.send({"op": "start", "speed": speed})
@@ -534,7 +540,8 @@ class Service:
         p = self.need_project()
         fw = getattr(run, "firmware", None)
         elf = p.root / ".anvil-circuits" / "build" / str(fw) / f"{fw}.ino.elf"
-        if not fw or not elf.exists():
+        avr = getattr(run, "board_type", "") in ("wokwi-arduino-uno", "wokwi-arduino-nano")
+        if not fw or not avr or not elf.exists():
             raise RpcError("validation", "trace/watch need an Arduino (AVR) build of the running firmware")
         try:
             wl, types = tr.resolve_watch(elf, watch or [])

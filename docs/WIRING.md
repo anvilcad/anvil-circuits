@@ -37,8 +37,14 @@ If no `wiring` name is given, `main` is used.
 | `wires[]` | Any of: `{"from": "led1:A", "to": "nano:4"}`; Wokwi's `["led1:A", "nano:4", "green", [route]]`; `{"a": ..., "b": ...}`; `{"from": {"part": "led1", "pin": "A"}, "to": {...}}`. All are stored as `{id, from, to, color?}`. Each end is `part:pin`, and the pin must exist on that part type. |
 | `revision` | Bumped by `wiring.op`; 0 for a new diagram. |
 
-Boards: `wokwi-arduino-uno`, `wokwi-arduino-nano` (AVR, built with arduino-cli),
-`wokwi-pi-pico`, `wokwi-esp32-devkit` (MicroPython `main.py`). Parts: LED, pushbutton,
+Boards and what firmware they take (the firmware folder decides: `<name>.ino` or `main.py`):
+
+| Board | Arduino sketch | MicroPython `main.py` |
+|---|---|---|
+| `wokwi-arduino-uno`, `wokwi-arduino-nano` | yes (arduino:avr) | no |
+| `wokwi-pi-pico` | yes (arduino-pico 6.4.0; `Serial` is USB, `Serial1` is UART0 on GP0/GP1) | yes |
+| `wokwi-esp32-devkit` | no | yes |
+ Parts: LED, pushbutton,
 potentiometer, servo, SSD1306 display, NTC, analog joystick, slide switch, anvil heater;
 `wiring.list` returns the exact type names.
 

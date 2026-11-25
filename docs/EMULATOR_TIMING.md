@@ -12,8 +12,11 @@ marked "by construction".
 | Deterministic (same inputs, same result) | yes | yes | no (host scheduling) |
 | Time resolution of a pin edge | 1 CPU cycle = 62.5 ns at 16 MHz, at instruction granularity (1-4 cycles) | 8 ns (125 MHz) | QEMU virtual-time stamp; delivered asynchronously |
 | Jitter added by the emulator | none (cycle-exact; the firmware's own ISR jitter is reproduced) | none | host-dependent, milliseconds |
-| Speed vs real time | 2.9-3.0x on archserver; 1 ms stepping costs nothing measurable (2.93x vs 3.01x unstepped, 341 us of host time per 1 ms step) | not measured unloaded (0.26x under heavy load running MicroPython) | 1x (real time only) |
+| Speed vs real time | 2.9-3.0x on archserver; 1 ms stepping costs nothing measurable (2.93x vs 3.01x unstepped, 341 us of host time per 1 ms step) | Arduino blink sketch (arduino-pico): 10x, mostly idle in `delay()`; MicroPython: 0.26x under heavy load | 1x (real time only) |
 | Inputs at a given simulated time | yes (`sim.input {at_s}`: the core is split exactly there) | yes | applied on the first frame at or after the time (~33 ms granularity) |
+
+Pico firmware can be an Arduino sketch (arduino-pico core, added 2026-11-25) or MicroPython.
+Lockstep works for both. Line trace and global watch are AVR only.
 
 ## PWM and servo pulses
 

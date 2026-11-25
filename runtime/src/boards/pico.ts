@@ -36,7 +36,9 @@ export class Pico implements Board {
   private rx: number[] = [];
   private connected = false;
 
-  constructor(uf2: Uint8Array) {
+  // replKick: MicroPython needs a CR after USB enumeration to print its first prompt
+  // (which is when the script is pasted). An Arduino sketch would read it as input.
+  constructor(uf2: Uint8Array, replKick = true) {
     this.mcu = this.sim.rp2040;
     // rp2040js logs every USB transfer at debug level; that floods stdout (our
     // protocol channel) and cut the speed by about 4x in a first test.
@@ -48,7 +50,11 @@ export class Pico implements Board {
     }
     this.mcu.core.PC = 0x10000000;
     this.cdc = new USBCDC(this.mcu.usbCtrl);
-    this.cdc.onDeviceConnected = () => { this.connected = true; this.cdc.sendSerialByte(13); this.flushRx(); };
+    this.cdc.onDeviceConnected = () => {
+      this.connected = true;
+      if (replKick) this.cdc.sendSerialByte(13);
+      this.flushRx();
+    };
     this.cdc.onSerialData = (buf) => this.serialCb(Buffer.from(buf).toString('latin1'));
   }
 

@@ -24,6 +24,9 @@ ARDUINO_CLI_VERSION=1.6.0
 ARDUINO_CLI_URL=https://github.com/arduino/arduino-cli/releases/download/v1.6.0/arduino-cli_1.6.0_Linux_64bit.tar.gz
 ARDUINO_CLI_SHA256=321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250
 ARDUINO_AVR_CORE=arduino:avr@1.8.8
+# earlephilhower/arduino-pico: Arduino sketches on the Pico (rp2040js boots its UF2)
+ARDUINO_RP2040_CORE=rp2040:rp2040@6.4.0
+ARDUINO_RP2040_INDEX=https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
 # git over SSH, not HTTPS (Bogdan, 2026-11-24: "make the installers use ssh not https
 # git. Cuz of tokens"). Release downloads above are plain HTTPS files, not git.
 ESP32_QEMU_REPO=ssh://git@github.com/lcgamboa/qemu.git
@@ -36,6 +39,7 @@ MICROPYTHON_ESP32_SHA256=e67ad6015a0a504c1fec9aa9bbf589d0432ed28e62546f4f8dd8a14
 # Typical durations for steps with no measurable total (elapsed time is shown against
 # these; measured on archserver, Ryzen 5 5600, 2026-11-24, -j2):
 TYPICAL_ARDUINO_CORE_S=20
+TYPICAL_PICO_CORE_S=107
 TYPICAL_BUILDVENV_S=5
 TYPICAL_QEMU_CLONE_S=60
 TYPICAL_QEMU_CONFIGURE_S=15

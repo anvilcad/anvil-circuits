@@ -30,6 +30,8 @@ Tests: service 31 pass, plus 2 that need a private engine and 35 that need the K
 | Git over SSH in the installer (the ESP32 QEMU fork) | Bogdan | tools.lock |
 | Lockstep `sim.step {seconds, pins, inputs, sub, trace, watch}`, `sim.start {paused}`, a `display` block in every reply, `sim.inputs` with labels, an analog joystick and a slide switch | anvil-motion (CR-motion-3) | docs/EMULATOR_TIMING.md |
 | Per-connection sessions in circuitsd | anvil-ba / anvil-19 | server.py |
+| Wiring validation on load and save (board id, wire shapes incl. Wokwi's, pins per type), docs/WIRING.md (2026-11-25) | exo-trial F15/F16/F19 | wiring.py |
+| Arduino sketches on the Pico via arduino-pico 6.4.0 (`tools.sh install pico_arduino`, 1.9 GB) (2026-11-25) | exo-trial F17 | firmware.py, boards/pico.ts |
 
 Verified tonight in sandboxed ownbox installs on disk:
 - System KiCad present: 29 s, 447 MB.

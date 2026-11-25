@@ -54,12 +54,12 @@ function acHome() {
     ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/anvil-circuits`;
 }
 
-export function makeBoard(type: string, image: string | Uint8Array): Board {
+export function makeBoard(type: string, image: string | Uint8Array, arduino = false): Board {
   if (type === 'wokwi-arduino-uno' || type === 'wokwi-arduino-nano') {
     return new Uno(typeof image === 'string' ? image : Buffer.from(image).toString('latin1'));
   }
   if (type === 'wokwi-pi-pico') {
-    return new Pico(typeof image === 'string' ? Buffer.from(image, 'base64') : image);
+    return new Pico(typeof image === 'string' ? Buffer.from(image, 'base64') : image, !arduino);
   }
   if (type === 'wokwi-esp32-devkit') {
     const h = acHome();
@@ -106,7 +106,8 @@ export class Simulation {
 
   // image: Intel HEX text for AVR, UF2 bytes (or base64 text) for RP2040
   // script: MicroPython source pasted into the REPL once its first prompt appears
-  constructor(wiring: Wiring, image: string | Uint8Array, script: string | null = null) {
+  // arduino: the image is an Arduino build, not MicroPython (on the Pico: no REPL kick)
+  constructor(wiring: Wiring, image: string | Uint8Array, script: string | null = null, arduino = false) {
     this.script = script;
     this.wiring = wiring;
     this.parts = new Map(wiring.parts.map((p) => [p.id, p]));
@@ -117,7 +118,7 @@ export class Simulation {
       throw new Error(`v1 runs one board per diagram (${Object.keys(BOARDS).join(', ')}); none found`);
     }
     this.mcuId = mcu.id;
-    this.board = makeBoard(mcu.type, image);
+    this.board = makeBoard(mcu.type, image, arduino);
     for (const p of wiring.parts) {
       if (p.type === 'wokwi-led') this.leds.push({ id: p.id, on: false, since: 0, acc: 0 });
       if (p.type === 'wokwi-servo') this.servos.push({ id: p.id, high: false, rise: 0, pulseUs: null });
