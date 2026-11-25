@@ -1,0 +1,1 @@
+{"name":"mini","revision":1,"board":"wokwi-arduino-nano","parts":[{"type":"wokwi-arduino-nano","id":"nano"},{"type":"wokwi-led","id":"ain1"}],"wires":[["ain1:A","nano:4"],["ain1:C","nano:GND.1"]]}

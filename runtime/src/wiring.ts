@@ -22,6 +22,8 @@ export type Wiring = { name?: string; board?: string; parts: Part[]; wires: Wire
 export type Endpoint = { part: string; pin: string };
 
 export function endpoint(s: string): Endpoint {
+  // circuitsd normalises wires before they get here; this guards direct callers.
+  if (typeof s !== 'string') throw new Error(`bad endpoint ${JSON.stringify(s)}: want "part:pin"`);
   const i = s.indexOf(':');
   if (i < 1) throw new Error(`bad endpoint ${JSON.stringify(s)}: want "part:pin"`);
   return { part: s.slice(0, i), pin: s.slice(i + 1) };

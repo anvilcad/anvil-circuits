@@ -28,6 +28,8 @@ import os
 
 from . import __version__, anvil_link, firmware, kicad, power, spice
 from .runtime import Run, RuntimeError_
+from .wiring import BOARDS as WIRING_BOARDS
+from .wiring import PART_TYPES as WIRING_PART_TYPES
 from .wiring import Wiring, WiringError
 from .kicad_pcb import read_board
 from .project import Project, ProjectError
@@ -357,21 +359,34 @@ class Service:
         return {"run_id": run_id, **self.runs[run_id]}
 
     # -- wiring (Run stage) -------------------------------------------------
-    def _wiring(self, name: str | None) -> Wiring:
+    def _wiring(self, name: str | None, must_exist: bool = False) -> Wiring:
         p = self.need_project()
         name = name or "main"
-        if name not in self.wirings:
-            self.wirings[name] = Wiring.load(p.root, name)
+        if name not in self.wirings or (must_exist and self.wirings[name].doc["revision"] == 0
+                                         and not self.wirings[name].doc["parts"]):
+            self.wirings[name] = Wiring.load(p.root, name, must_exist)
         return self.wirings[name]
 
     async def wiring_list(self) -> dict[str, Any]:
         d = self.need_project().root / "wiring"
-        names = sorted(f.name.removesuffix(".wiring.json") for f in d.glob("*.wiring.json")) \
+        names = sorted({f.name.split(".")[0] for f in d.glob("*.wiring.json")}
+                       | {f.name.split(".")[0] for f in d.glob("*.diagram.json")}) \
             if d.is_dir() else []
-        return {"wirings": names}
+        doc = Path(__file__).resolve().parents[3] / "docs" / "WIRING.md"
+        return {"wirings": names, "dir": str(d), "file": "<dir>/<name>.wiring.json",
+                "doc": str(doc), "example": {
+                    "name": "mini", "board": "nano",
+                    "parts": [{"type": "wokwi-arduino-nano", "id": "nano"},
+                              {"type": "wokwi-led", "id": "led1"}],
+                    "wires": [{"from": "led1:A", "to": "nano:4"}, ["led1:C", "nano:GND.1"]]},
+                "board_is": "the id of the board part",
+                "part_types": sorted(WIRING_PART_TYPES)}
 
     async def wiring_get(self, name: str | None = None) -> dict[str, Any]:
-        return self._wiring(name).doc
+        """A named wiring must exist (an error says where and how to create it). With no
+        name, a missing "main" comes back empty for the editor to start from."""
+        w = self._wiring(name, must_exist=name is not None)
+        return {**w.doc, "path": str(w.path), "exists": w.path.exists()}
 
     async def wiring_op(self, op: str, name: str | None = None, **args: Any) -> dict[str, Any]:
         w = self._wiring(name)
@@ -428,10 +443,13 @@ class Service:
         name = firmware_name or kw.get("firmware")
         if not name:
             raise RpcError("validation", "sim.start needs firmware (a firmware/<name> folder)")
-        w = self._wiring(wiring)
-        if not w.doc.get("board"):
-            raise RpcError("validation", f"wiring {w.doc['name']!r} has no board part")
-        board_type = next(x["type"] for x in w.doc["parts"] if x["id"] == w.doc["board"])
+        w = self._wiring(wiring, must_exist=True)
+        board_part = next((x for x in w.doc["parts"] if x["id"] == w.doc.get("board")), None)
+        if board_part is None:
+            boards = [x["id"] for x in w.doc["parts"] if x["type"] in WIRING_BOARDS]
+            raise RpcError("validation", f"wiring {w.doc['name']!r} has no board: set \"board\" "
+                                         f"to one of the board parts {boards or '(none; add one)'}")
+        board_type = board_part["type"]
         res = await self.fw_build(name, board_type) if (build or board_type in
                                                          firmware.MICROPYTHON) else None
         if res is not None and not res["ok"]:
@@ -457,12 +475,13 @@ class Service:
         if not paused:  # paused: loaded and held at t = 0 for a caller that owns the clock
             await run.send({"op": "start", "speed": speed})
         self.sim = run
-        return {"run_id": run.run_id, "board": w.doc["board"]}
+        return {"run_id": run.run_id, "board": w.doc["board"],
+                **({"warnings": w.doc["warnings"]} if w.doc.get("warnings") else {})}
 
     async def sim_inputs(self, wiring: str | None = None) -> list[dict[str, Any]]:
         """The controls a running simulation of this diagram accepts, per part."""
         from .wiring import _NICE, CONTROLS, part_board_pins
-        w = self._wiring(wiring)
+        w = self._wiring(wiring, must_exist=True)
         out = []
         for p in w.doc["parts"]:
             if p["type"] not in CONTROLS:
@@ -599,7 +618,8 @@ class Service:
         return {"run_id": start["run_id"], "t_sim": last.get("t_sim"), "state": last.get("state"),
                 "serial": serial[-4000:], "leds": last.get("leds", {}),
                 "servos": last.get("servos", {}), "expect": results,
-                "passed": all(r["passed"] for r in results)}
+                "passed": all(r["passed"] for r in results),
+                **({"warnings": start["warnings"]} if start.get("warnings") else {})}
 
     async def sim_serial_write(self, text: str) -> dict[str, Any]:
         await self._need_sim().send({"op": "serial", "text": text})

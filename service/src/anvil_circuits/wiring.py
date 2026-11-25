@@ -96,6 +96,128 @@ _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 class WiringError(ValueError):
     """Invalid op or document."""
 
+# Valid pin names per part type. AVR boards and passive parts: wokwi-elements 1.9.2
+# pinInfo names (what the app draws and the runtime reads). Pico and ESP32: the names
+# the runtime drives (runtime/src/boards/pico.ts, esp32.ts), not the wokwi drawing's
+# D2-style labels. Only GND.1 is ground on those two boards in the runtime, so GND.2
+# would silently float; it is refused here rather than accepted.
+PINS: dict[str, list[str]] = {
+    "wokwi-arduino-uno": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+                          "13", "A0", "A1", "A2", "A3", "A4", "A5", "A4.2", "A5.2", "AREF",
+                          "IOREF", "RESET", "3.3V", "5V", "VIN", "GND.1", "GND.2", "GND.3"],
+    "wokwi-arduino-nano": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+                           "13", "11.2", "12.2", "13.2", "A0", "A1", "A2", "A3", "A4", "A5",
+                           "A6", "A7", "AREF", "RESET", "RESET.2", "RESET.3", "3.3V", "5V",
+                           "5V.2", "VIN", "GND.1", "GND.2", "GND.3"],
+    "wokwi-pi-pico": [f"GP{i}" for i in range(23)] + ["GP25", "GP26", "GP27", "GP28",
+                                                     "3V3", "VBUS", "VSYS", "GND.1"],
+    "wokwi-esp32-devkit": [f"GPIO{g}" for g in (0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18,
+                                                19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35,
+                                                36, 39)] + ["3V3", "5V", "VIN", "GND.1"],
+    "wokwi-led": ["A", "C"],
+    "wokwi-pushbutton": ["1.l", "1.r", "2.l", "2.r"],
+    "wokwi-potentiometer": ["GND", "SIG", "VCC"],
+    "wokwi-servo": ["GND", "V+", "PWM"],
+    "wokwi-ssd1306": ["DATA", "CLK", "DC", "RST", "CS", "3V3", "VIN", "GND"],
+    "wokwi-ntc-temperature-sensor": ["GND", "VCC", "OUT"],
+    "wokwi-analog-joystick": ["VCC", "VERT", "HORZ", "SEL", "GND"],
+    "wokwi-slide-switch": ["1", "2", "3"],
+    "anvil-heater": ["IN", "VCC", "GND"],
+}
+
+
+def check_endpoint(end: Any, types: dict[str, str], where: str) -> None:
+    """part:pin, the part exists, the pin exists on its type; the error lists valid pins."""
+    if not isinstance(end, str) or ":" not in end:
+        raise WiringError(f"{where}: endpoint {end!r} must be 'part:pin', e.g. 'nano:4'")
+    pid, pin = end.split(":", 1)
+    if pid not in types:
+        raise WiringError(f"{where}: part {pid!r} is not in parts {sorted(types)}")
+    valid = PINS.get(types[pid])
+    if valid is not None and pin not in valid:
+        hint = f" (Arduino digital pins are bare numbers: '{pin[1:]}')" \
+            if pin[:1] == "D" and pin[1:] in valid else ""
+        raise WiringError(f"{where}: {types[pid]} {pid!r} has no pin {pin!r}{hint}; "
+                          f"valid pins: {valid}")
+
+
+def _wire_ends(w: Any) -> tuple[Any, Any, Any] | None:
+    """(from, to, color) from any shape people write, or None if unrecognisable.
+    Wokwi's [from, to, color, route]; {from, to}; {a, b}; {from: {part, pin}, ...}."""
+    if isinstance(w, (list, tuple)) and len(w) >= 2:
+        return w[0], w[1], w[2] if len(w) > 2 else None
+    if isinstance(w, dict):
+        a = w.get("from", w.get("a"))
+        b = w.get("to", w.get("b"))
+        if a is None or b is None:
+            return None
+        flat = [f"{e.get('part')}:{e.get('pin')}" if isinstance(e, dict) and "part" in e
+                and "pin" in e else e for e in (a, b)]
+        return flat[0], flat[1], w.get("color")
+    return None
+
+
+def normalize(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    """Accept what people actually write, and fail with the reason when it is not usable.
+
+    - wires as {id?, from, to, color?} objects, or as Wokwi's [from, to, color?, ...]
+      arrays (also under Wokwi's key "connections");
+    - "board" as a part id, or as a part TYPE when exactly one part has it (a trial user
+      wrote "wokwi-arduino-nano" and got "coroutine raised StopIteration"), or left out
+      when the diagram has exactly one board part;
+    - Wokwi's "top"/"left" as y/x.
+    Unknown part types and wire endpoints naming missing parts are errors, listed.
+    """
+    parts = []
+    for i, p in enumerate(doc.get("parts") or []):
+        if not isinstance(p, dict) or not p.get("type"):
+            raise WiringError(f"wiring {name!r}: part #{i} needs a type")
+        q = dict(p)
+        q.setdefault("id", f"{q['type'].removeprefix('wokwi-').split('-')[0]}{i + 1}")
+        if "x" not in q and "left" in q:
+            q["x"] = q["left"]
+        if "y" not in q and "top" in q:
+            q["y"] = q["top"]
+        parts.append(q)
+    unknown = sorted({p["type"] for p in parts} - PART_TYPES)
+    if unknown:
+        raise WiringError(f"wiring {name!r}: unsupported part types {unknown}; supported: "
+                          f"{sorted(PART_TYPES)}")
+    ids = {p["id"] for p in parts}
+    types = {p["id"]: p["type"] for p in parts}
+    wires = []
+    for i, w in enumerate(doc.get("wires") or doc.get("connections") or []):
+        ends = _wire_ends(w)
+        if ends is None:
+            raise WiringError(
+                f"wiring {name!r}: wire #{i} {json.dumps(w)[:80]} has an unknown shape; use "
+                f'{{"from": "led1:A", "to": "nano:4"}} or Wokwi\'s ["led1:A", "nano:4", "green", []]')
+        a, b, color = ends
+        for end in (a, b):
+            check_endpoint(end, types, f"wiring {name!r} wire #{i} ({a} - {b})")
+        wires.append({"id": (w.get("id") if isinstance(w, dict) else None) or f"w{i + 1}",
+                      "from": a, "to": b, **({"color": color} if color else {})})
+    boards = [p for p in parts if p["type"] in BOARDS]
+    board = doc.get("board")
+    warnings: list[str] = []
+    if board and board not in ids:
+        same_type = [p for p in boards if p["type"] == board]
+        if len(same_type) == 1:
+            warnings.append(f"wiring {name!r}: board {board!r} is a part type, not a part id; "
+                            f"using part {same_type[0]['id']!r}. Set \"board\": "
+                            f"\"{same_type[0]['id']}\" to silence this.")
+            board = same_type[0]["id"]
+        else:
+            raise WiringError(f"wiring {name!r}: board {board!r} is not a part id; "
+                              f"board parts here: {[p['id'] for p in boards] or 'none'}")
+    if not board and len(boards) == 1:
+        board = boards[0]["id"]
+    out: dict[str, Any] = {"name": doc.get("name", name), "revision": int(doc.get("revision", 0)),
+                           "board": board, "parts": parts, "wires": wires}
+    if warnings:
+        out["warnings"] = warnings  # reported to the caller, never written back to the file
+    return out
+
 
 class Wiring:
     def __init__(self, path: Path, doc: dict[str, Any]) -> None:
@@ -105,12 +227,25 @@ class Wiring:
         self.redo_stack: list[dict[str, Any]] = []
 
     @classmethod
-    def load(cls, root: Path, name: str) -> Wiring:
+    def load(cls, root: Path, name: str, must_exist: bool = False) -> Wiring:
+        """Load `<root>/wiring/<name>.wiring.json` (or `<name>.diagram.json`, a Wokwi
+        diagram.json). A missing file is an empty diagram for the editor (wiring.op builds
+        it), but an error where a diagram must exist (sim.start, wiring.get)."""
         if not _NAME.match(name):
             raise WiringError(f"bad wiring name {name!r}")
         path = root / "wiring" / f"{name}.wiring.json"
+        alt = root / "wiring" / f"{name}.diagram.json"
         if path.exists():
-            doc = json.loads(path.read_text())
+            doc = normalize(json.loads(path.read_text()), name)
+        elif alt.exists():
+            doc = normalize(json.loads(alt.read_text()), name)
+        elif must_exist:
+            have = sorted(f.name.split(".")[0] for f in (root / "wiring").glob("*.json")) \
+                if (root / "wiring").is_dir() else []
+            raise WiringError(
+                f"no wiring {name!r}: expected {path} (format: docs/WIRING.md in anvil-circuits; "
+                f"a Wokwi diagram.json saved as {alt.name} also works), or build one with "
+                f"wiring.op part.add / wire.add. Wirings in this project: {have or 'none'}")
         else:
             doc = {"name": name, "revision": 0, "board": None, "parts": [], "wires": []}
         return cls(path, doc)
@@ -119,7 +254,7 @@ class Wiring:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent)
         with os.fdopen(fd, "w") as fh:
-            json.dump(self.doc, fh, indent=1)
+            json.dump({k: v for k, v in self.doc.items() if k != "warnings"}, fh, indent=1)
         os.replace(tmp, self.path)
 
     # -- ops -----------------------------------------------------------------
@@ -136,9 +271,7 @@ class Wiring:
         raise WiringError(f"no part {pid!r}")
 
     def _endpoint(self, e: str) -> None:
-        if not isinstance(e, str) or ":" not in e:
-            raise WiringError(f"endpoint {e!r} must be 'part:pin'")
-        self._part(e.split(":", 1)[0])
+        check_endpoint(e, {p["id"]: p["type"] for p in self.doc["parts"]}, "wire.add")
 
     def apply(self, op: str, **a: Any) -> dict[str, Any]:
         before = copy.deepcopy(self.doc)
