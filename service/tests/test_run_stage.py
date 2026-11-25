@@ -246,7 +246,8 @@ void loop() { int p = digitalRead(2) == LOW; digitalWrite(13, p);
 
 
 def test_heater_showcase_run_to_power(tmp_path) -> None:
-    """The showcase end to end: run the firmware, then power from the measured duty."""
+    """The showcase end to end: run the firmware, then power from the measured duty.
+    The run can stop mid-line on a loaded box, so a trailing partial line is allowed."""
     from pathlib import Path
     src = Path(__file__).resolve().parents[2] / "examples" / "heater"
     try:
@@ -279,7 +280,7 @@ def test_heater_showcase_run_to_power(tmp_path) -> None:
                 r = (await call("sim.script", firmware="heater", seconds=30,
                                 # the last report within 3 K of the setpoint (approach is slow at the
                                 # end: 59.1 C at 30 s in a trace, and slower under load)
-                                expect=[{"serial": "T=(5[7-9]|60|61)\\.\\d duty=\\d+\\r\\n$"}]))["result"]
+                                expect=[{"serial": "T=(5[7-9]|60|61)\\.\\d duty=\\d+\\r\\n[^\\n]*$"}]))["result"]
                 assert r["passed"], r["serial"][-300:]
                 t = (await call("power.table", source="run", supplies={"+12V": 12},
                                 board_supply_net="+12V"))["result"]
