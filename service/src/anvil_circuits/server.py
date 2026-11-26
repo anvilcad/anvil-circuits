@@ -37,6 +37,10 @@ from .project import Project, ProjectError
 PORT = 7880
 
 
+CONTRACT_REVISION = "r53"  # section 40, links to external services (CR-circuits-1)
+CONTRACT_SECTIONS = [40]
+
+
 class RpcError(Exception):
     def __init__(self, kind: str, message: str, data: dict[str, Any] | None = None) -> None:
         super().__init__(message)
@@ -244,7 +248,11 @@ class Service:
     # -- methods -----------------------------------------------------------
     async def hello(self, ws: ServerConnection, client: str = "ui") -> dict[str, Any]:
         self.session.client = client
-        return {"service": "anvil-circuits", "version": __version__, "contract": 0}
+        # The anvil contract revision this service implements, same form as the engine's
+        # hello ("r53"), and the sections it covers, so a client (anvil help, Ask) can tell
+        # "agreed" from "shipped". Bump with the CONTRACT.md entry when we ship a change.
+        return {"service": "anvil-circuits", "version": __version__,
+                "contract": CONTRACT_REVISION, "sections": CONTRACT_SECTIONS}
 
     async def project_open(self, path: str) -> dict[str, Any]:
         proj = await asyncio.to_thread(Project.open_file, path)

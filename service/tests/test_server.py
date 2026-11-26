@@ -157,3 +157,20 @@ def test_sessions_are_isolated(fixture_project, tmp_path) -> None:
             srv.cancel()
 
     asyncio.run(scenario())
+
+
+def test_hello_reports_contract_revision() -> None:
+    """Clients compare this against CONTRACT.md's status lines (agreed vs shipped)."""
+    async def scenario() -> None:
+        srv = asyncio.create_task(run(port=(port := my_port())))
+        await asyncio.sleep(0.3)
+        try:
+            async with connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "circuits.hello",
+                                          "params": {"client": "test"}}))
+                r = json.loads(await ws.recv())["result"]
+                assert r["contract"] == "r53" and r["sections"] == [40]
+        finally:
+            srv.cancel()
+
+    asyncio.run(scenario())
