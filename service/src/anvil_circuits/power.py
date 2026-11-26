@@ -223,7 +223,8 @@ def table(project: Any, duty: dict[str, float] | None, supplies: dict[str, float
     out.update(res["devices"])
     # Every part in the schematic gets a row: parts we could not estimate say why,
     # instead of silently missing from the table.
-    skipped: list[str] = []
+    no_model: list[str] = []
+    excluded: list[str] = []
     for sh in sheets:
         for sym in sh.symbols:
             ref = sym["id"]
@@ -232,18 +233,23 @@ def table(project: Any, duty: dict[str, float] | None, supplies: dict[str, float
             if ref in res["unmodelled"]:
                 why = ("no SPICE model (no Sim.* fields in KiCad); left open in the simulation, "
                        "so current through it is not counted anywhere")
+                no_model.append(ref)
             elif sym["exclude_from_sim"]:
                 why = "excluded from simulation in the schematic"
+                excluded.append(ref)
             else:
                 continue
             out[ref] = {"P_W": None, "basis": "not estimated", "value": sym["value"],
                         "lib_id": sym["lib_id"], "notes": why}
-            skipped.append(ref)
+    skipped = sorted(no_model + excluded)
     warnings = []
-    if skipped:
-        warnings.append(f"{len(skipped)} part(s) not estimated: {', '.join(sorted(skipped))}. "
-                        "The total excludes them. Give a part a SPICE model (KiCad Simulation "
-                        "Model dialog) to include it.")
+    if no_model:
+        warnings.append(f"no SPICE model, not estimated: {', '.join(sorted(no_model))}. The total "
+                        "leaves them out. Give a part a model (KiCad Simulation Model dialog) to "
+                        "include it.")
+    if excluded:
+        warnings.append(f"excluded from simulation, not estimated: {', '.join(sorted(excluded))}. "
+                        "The total leaves them out.")
     return {"components": out, "duty": duty or {}, "states": res["states"],
             "not_estimated": sorted(skipped), "warnings": warnings,
             "supplies": supplies, "board": res["board"],
