@@ -8,16 +8,18 @@ from websockets.asyncio.client import connect
 
 from anvil_circuits.server import run
 
+from .conftest import my_port
+
 
 def test_open_views_and_watch(fixture_project, tmp_path) -> None:
     proj = tmp_path / "p"
     shutil.copytree(fixture_project("pic_programmer"), proj)
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7893))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7893", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 async def call(i: int, m: str, **p: object) -> dict:
                     await ws.send(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}))
                     while True:
@@ -54,10 +56,10 @@ def test_spice_run_on_given_netlist() -> None:
     rc = "* rc\nV1 /in GND DC 5\nR1 /in /out 1k\nRL /out GND 10k\n"
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7894))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7894") as ws:
+            async with connect(f"ws://127.0.0.1:{port}") as ws:
                 await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "spice.run",
                                           "params": {"analysis": {"kind": "op"}, "netlist": rc}}))
                 started = None
@@ -102,10 +104,10 @@ def test_sessions_are_isolated(fixture_project, tmp_path) -> None:
              "digitalWrite(13,LOW);delay(200);}\n")
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7892))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7892") as a, connect("ws://127.0.0.1:7892") as b:
+            async with connect(f"ws://127.0.0.1:{port}") as a, connect(f"ws://127.0.0.1:{port}") as b:
                 seq = {"n": 0}
                 inbox: dict = {a: [], b: []}
 

@@ -11,6 +11,8 @@ from websockets.asyncio.client import connect
 from anvil_circuits import firmware
 from anvil_circuits.server import run
 
+from .conftest import my_port
+
 BLINK = """void setup() { pinMode(13, OUTPUT); Serial.begin(115200); }
 void loop() { digitalWrite(13, HIGH); Serial.println("on"); delay(500);
               digitalWrite(13, LOW); Serial.println("off"); delay(500); }
@@ -30,10 +32,10 @@ def test_wire_build_run_expect(fixture_project, tmp_path) -> None:
     shutil.copytree(fixture_project("pic_programmer"), proj)
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7895))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7895", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -105,10 +107,10 @@ def test_pico_micropython_run(fixture_project, tmp_path) -> None:
     shutil.copytree(fixture_project("pic_programmer"), proj)
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7896))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7896", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -156,10 +158,10 @@ def test_esp32_micropython_run(fixture_project, tmp_path) -> None:
     shutil.copytree(fixture_project("pic_programmer"), proj)
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7897))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7897", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -207,10 +209,10 @@ void loop() { int p = digitalRead(2) == LOW; digitalWrite(13, p);
 """
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7898))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7898", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -261,10 +263,10 @@ def test_heater_showcase_run_to_power(tmp_path) -> None:
     (proj / "wiring" / "main.wiring.json").write_text(json.dumps(w))
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7899))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7899", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -310,10 +312,10 @@ def test_lockstep_step_over_rpc(fixture_project, tmp_path) -> None:
              "servo.ino").read_text()
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7887))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7887", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -379,10 +381,10 @@ def test_trace_and_watch(fixture_project, tmp_path) -> None:
              "stick.ino").read_text()
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7885))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7885", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
@@ -438,10 +440,10 @@ void loop(){ digitalWrite(15, HIGH); delay(100); digitalWrite(15, LOW); delay(10
 """
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7889))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7889", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:

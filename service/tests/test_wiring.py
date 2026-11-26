@@ -11,6 +11,8 @@ from websockets.asyncio.client import connect
 
 from anvil_circuits import firmware
 from anvil_circuits.server import run
+
+from .conftest import my_port
 from anvil_circuits.wiring import Wiring, WiringError, normalize
 
 TRIAL = Path(__file__).parent / "data" / "trial_f15"
@@ -57,10 +59,10 @@ def test_trial_blink_runs(tmp_path) -> None:
     (proj / "p.kicad_pro").write_text("{}")
 
     async def scenario() -> None:
-        srv = asyncio.create_task(run(port=7891))
+        srv = asyncio.create_task(run(port=(port := my_port())))
         await asyncio.sleep(0.3)
         try:
-            async with connect("ws://127.0.0.1:7891", max_size=2**26) as ws:
+            async with connect(f"ws://127.0.0.1:{port}", max_size=2**26) as ws:
                 n = 0
 
                 async def call(m: str, **p: object) -> dict:
