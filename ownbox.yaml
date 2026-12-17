@@ -38,4 +38,4 @@ dependencies:
   - npm
   - python
   - uv
-  - {name: node, optional: true}
+  - node
