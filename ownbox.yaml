@@ -31,3 +31,11 @@ install:
 commands:
   anvil-circuits:
     linux: service/.venv/bin/anvil-circuits
+
+dependencies:
+  - curl
+  - make
+  - npm
+  - python
+  - uv
+  - {name: node, optional: true}
